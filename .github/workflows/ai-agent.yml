@@ -2,13 +2,16 @@ name: AI Coding Agent (wiederverwendbar)
 
 # Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
 # workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
-#   Label ai:claude / Kommentar @claude   -> Claude (Python Claude Agent SDK, Secret CLAUDE_API_KEY)
-#   Label ai:mistral / Kommentar @mistral -> derselbe Agent mit Mistral (Secret MISTRAL_API_KEY) ueber
-#                einen LiteLLM-Proxy, der nur innerhalb des Jobs auf 127.0.0.1 laeuft
-# Labels setzen duerfen nur Personen mit mind. Triage-Rechten; Kommentare nur Mitglieder/Collaborators.
-# Waehrend des Laufs traegt das Issue "in progress", danach "ai:done" bzw. "ai:failed".
-# Issue: Branch ai/issue-<nr>-<run> + Pull Request. PR: Commit auf den PR-Branch.
-
+#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; Teilaufgaben laufen
+#                                        parallel als "worker"-Subagenten auf DeepSeek V4.1 Flash 1017 (Mistral)
+#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
+#   ai:mistral       / @mistral       -> GLM-5.3 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
+#   ai:mistral-large / @mistral-large -> Mistral Large 4 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
+# Schrittlimits (Standard): Hauptagent 300 (Claude) bzw. 600 (Mistral), jeder Worker 200. Job max. 300 min.
+# Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
+# der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
+# Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
+# Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
 on:
   workflow_call:
     inputs:
@@ -29,17 +32,49 @@ on:
         type: string
         default: ""
       max-turns:
-        description: "Maximale Agent-Schritte (Claude)"
+        description: "Maximale Schritte des Hauptagenten (Claude-Varianten)"
         type: number
-        default: 60
+        default: 300
       max-turns-mistral:
-        description: "Maximale Agent-Schritte (Mistral)"
+        description: "Maximale Schritte des Hauptagenten (Mistral-Varianten)"
         type: number
-        default: 80
+        default: 600
+      max-turns-worker:
+        description: "Maximale Schritte je Worker-Subagent"
+        type: number
+        default: 200
+      claude-model:
+        description: "Hauptagent fuer ai:claude / @claude (plant, verteilt, prueft)"
+        type: string
+        default: "claude-fable-5-2"
+      claude-worker-model:
+        description: "Modell der worker-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
+        type: string
+        default: "mistral/deepseek-v4-1-flash-1017"
+      claude-opus-model:
+        description: "Hauptagent fuer ai:claude-opus / @claude-opus (direkt, ohne Proxy)"
+        type: string
+        default: "claude-opus-5-5"
+      subagent-model:
+        description: "Modell der worker-Subagenten bei ai:claude-opus"
+        type: string
+        default: "claude-sonnet-5-5"
+      fast-subagent-model:
+        description: "Modell der worker-fast-Subagenten bei ai:claude-opus"
+        type: string
+        default: "claude-haiku-5-5"
+      fast-worker-model:
+        description: "Modell der worker-fast-Subagenten bei ai:mistral und ai:mistral-large (LiteLLM-Name, Mistral-API)"
+        type: string
+        default: "mistral/deepseek-v4-1-flash-1017"
       mistral-model:
-        description: "Modell fuer ai:mistral/@mistral (Mistral-API, z. B. mistral/zai-glm-5-3, mistral/mistral-large-4, mistral/devstral-latest)"
+        description: "Hauptagent und worker fuer ai:mistral / @mistral (LiteLLM-Name, Mistral-API)"
         type: string
         default: "mistral/zai-glm-5-3"
+      mistral-large-model:
+        description: "Modell fuer ai:mistral-large / @mistral-large (Mistral-API)"
+        type: string
+        default: "mistral/mistral-large-4"
       agent-ref:
         description: "Ref von protronic/ai-agent, aus dem das Agent-Skript kommt"
         type: string
@@ -57,9 +92,9 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        (github.event.label.name == 'ai:claude' || github.event.label.name == 'ai:mistral'))
+        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-large"]'), github.event.label.name))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 300
     permissions:
       contents: write
       pull-requests: write
@@ -68,11 +103,38 @@ jobs:
       group: ai-agent-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
     env:
-      BACKEND: ${{ ((github.event_name == 'issues' && github.event.label.name == 'ai:mistral') || (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@mistral'))) && 'mistral' || 'claude' }}
       AUTHOR: ${{ github.event_name == 'issues' && github.event.sender.login || github.event.comment.user.login }}
       TRIGGER_LABEL: ${{ github.event.label.name }}
       ISSUE_NR: ${{ github.event.issue.number }}
     steps:
+      - name: Modell bestimmen
+        env:
+          LABEL: ${{ github.event.label.name }}
+          COMMENT: ${{ github.event.comment.body }}
+        run: |
+          v=""
+          case "$LABEL" in ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral-large) v=mistral-large;; ai:mistral) v=mistral;; esac
+          if [ -z "$v" ]; then
+            if   grep -q '@claude-opus' <<<"$COMMENT"; then v=claude-opus
+            elif grep -q '@mistral-large' <<<"$COMMENT"; then v=mistral-large
+            elif grep -q '@mistral' <<<"$COMMENT"; then v=mistral
+            else v=claude; fi
+          fi
+          # BACKEND: hybrid/mistral = ueber LiteLLM-Proxy, claude = direkt zur Anthropic-API
+          # main = Modellname des Hauptagenten; up/wup/fup = Upstream-Modelle im Proxy (Hauptagent, worker, worker-fast);
+          # sm/fsm = Modellnamen, mit denen der Agent SDK die Subagenten "worker" und "worker-fast" aufruft
+          # (fsm leer = es gibt keinen worker-fast)
+          case "$v" in
+            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.claude-worker-model }}"; fup=""; sm="worker-model"; fsm=""; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + DeepSeek-Worker"; mail=noreply@anthropic.com ;;
+            claude-opus)   b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; fup=""; sm="${{ inputs.subagent-model }}"; fsm="${{ inputs.fast-subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
+            mistral)       b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="${{ inputs.mistral-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
+            mistral-large) b=mistral; main="agent-model"; up="${{ inputs.mistral-large-model }}"; wup="${{ inputs.mistral-large-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
+          esac
+          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"
+            echo "WORKER_UPSTREAM=$wup"; echo "FAST_UPSTREAM=$fup"; echo "SUBAGENT_MODEL=$sm"; echo "FAST_SUBAGENT_MODEL=$fsm"
+            echo "MAX_TURNS=$t"; echo "SUBAGENT_MAX_TURNS=${{ inputs.max-turns-worker }}"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
+          echo "Variante: $v -> $n (max. $t Schritte, Worker je max. ${{ inputs.max-turns-worker }})"
+
       - name: Auftrag bestaetigen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,13 +199,21 @@ jobs:
       - name: Agent SDK installieren
         run: pip install --quiet "claude-agent-sdk==0.2.189"
 
-      - name: LiteLLM-Proxy fuer Mistral starten
-        if: env.BACKEND == 'mistral'
+      # LiteLLM-Proxy (nur im Job, 127.0.0.1): der Agent SDK kennt nur EINE Basis-URL. Der Proxy leitet den
+      # Hauptagenten (z. B. Claude Fable) an Anthropic und die Subagenten an Mistral weiter
+      # (z. B. DeepSeek V4.1 Flash oder GLM-5.3).
+      - name: LiteLLM-Proxy starten (Modell-Routing)
+        if: env.BACKEND != 'claude'
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          MISTRAL_MODEL: ${{ inputs.mistral-model }}
+          CLAUDE_UPSTREAM_KEY: ${{ secrets.CLAUDE_API_KEY }}
         run: |
           if [ -z "$MISTRAL_API_KEY" ]; then echo "::error::Secret MISTRAL_API_KEY fehlt"; exit 1; fi
+          mainkey=MISTRAL_API_KEY
+          if [ "$BACKEND" = hybrid ]; then
+            if [ -z "$CLAUDE_UPSTREAM_KEY" ]; then echo "::error::Secret CLAUDE_API_KEY fehlt"; exit 1; fi
+            mainkey=CLAUDE_UPSTREAM_KEY
+          fi
           key="sk-$(openssl rand -hex 32)"
           echo "::add-mask::$key"
           echo "LITELLM_KEY=$key" >> "$GITHUB_ENV"
@@ -151,26 +221,32 @@ jobs:
           pip install --quiet uv
           uv pip install --system --quiet "litellm[proxy]==1.111.1"
           echo "Starte LiteLLM-Proxy ..."
-          cat > "$RUNNER_TEMP/litellm.yaml" <<EOF
+          cfg="$RUNNER_TEMP/litellm.yaml"
+          cat > "$cfg" <<EOF
           model_list:
-            - model_name: agent-model
+            - model_name: ${AGENT_MODEL}
               litellm_params:
-                model: ${MISTRAL_MODEL}
+                model: ${MAIN_UPSTREAM}
+                api_key: os.environ/${mainkey}
+            - model_name: worker-model
+              litellm_params:
+                model: ${WORKER_UPSTREAM}
                 api_key: os.environ/MISTRAL_API_KEY
-          litellm_settings:
-            drop_params: true
           EOF
-          LITELLM_MASTER_KEY="$key" nohup litellm --config "$RUNNER_TEMP/litellm.yaml" --host 127.0.0.1 --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
+          if [ -n "$FAST_UPSTREAM" ]; then
+            printf '  - model_name: worker-fast-model\n    litellm_params:\n      model: %s\n      api_key: os.environ/MISTRAL_API_KEY\n' "$FAST_UPSTREAM" >> "$cfg"
+          fi
+          printf 'litellm_settings:\n  drop_params: true\n' >> "$cfg"
+          LITELLM_MASTER_KEY="$key" nohup litellm --config "$cfg" --host 127.0.0.1 --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:4000/health/liveliness >/dev/null && break; sleep 2; done
           curl -sf http://127.0.0.1:4000/health/liveliness >/dev/null || { tail -n 30 "$RUNNER_TEMP/litellm.log"; exit 1; }
           {
             echo "ANTHROPIC_BASE_URL=http://127.0.0.1:4000"
-            echo "AGENT_MODEL=agent-model"
-            echo "ANTHROPIC_MODEL=agent-model"
-            echo "ANTHROPIC_SMALL_FAST_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_OPUS_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_SONNET_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=agent-model"
+            echo "ANTHROPIC_MODEL=$AGENT_MODEL"
+            echo "ANTHROPIC_DEFAULT_OPUS_MODEL=$AGENT_MODEL"
+            echo "ANTHROPIC_DEFAULT_SONNET_MODEL=worker-model"
+            echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=worker-model"
+            echo "ANTHROPIC_SMALL_FAST_MODEL=worker-model"
             echo "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
           } >> "$GITHUB_ENV"
 
@@ -178,8 +254,7 @@ jobs:
         id: agent
         continue-on-error: true
         env:
-          ANTHROPIC_API_KEY: ${{ env.BACKEND == 'mistral' && env.LITELLM_KEY || secrets.CLAUDE_API_KEY }}
-          MAX_TURNS: ${{ env.BACKEND == 'mistral' && inputs.max-turns-mistral || inputs.max-turns }}
+          ANTHROPIC_API_KEY: ${{ env.BACKEND == 'claude' && secrets.CLAUDE_API_KEY || env.LITELLM_KEY }}
         run: python .ai-agent/scripts/ai_agent.py
 
       - name: Aenderungen committen und pushen
@@ -187,7 +262,6 @@ jobs:
         if: always()
         env:
           BASE: ${{ steps.br.outputs.base }}
-          COAUTHOR: ${{ env.BACKEND == 'mistral' && 'Mistral <noreply@mistral.ai>' || 'Claude <noreply@anthropic.com>' }}
         run: |
           # Falls der Agent selbst committet hat: auf den Ausgangsstand zuruecksetzen (Aenderungen bleiben),
           # dann alles ausser .github/ neu committen.
@@ -195,8 +269,8 @@ jobs:
           git add -A
           git reset -q -- .github .ai-agent 2>/dev/null || true
           if git diff --cached --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git commit -q -m "Fix: Agent-Aenderungen zu #$ISSUE_NR ($BACKEND)" \
-            -m "Ausgeloest von @$AUTHOR in #$ISSUE_NR." -m "Co-Authored-By: $COAUTHOR"
+          git commit -q -m "Fix: Agent-Aenderungen zu #$ISSUE_NR ($AGENT_NAME)" \
+            -m "Ausgeloest von @$AUTHOR in #$ISSUE_NR." -m "Co-Authored-By: $AGENT_NAME <$AGENT_MAIL>"
           if git push -u origin HEAD; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=push_failed" >> "$GITHUB_OUTPUT"; fi
 
       - name: Pull Request anlegen
@@ -210,8 +284,8 @@ jobs:
           HEAD_BRANCH: ${{ steps.br.outputs.branch }}
         run: |
           DRAFT=""; [ "$OUTCOME" = "success" ] || DRAFT="--draft"
-          { echo "Automatisch erstellt vom AI Coding Agent ($BACKEND) zu #$ISSUE_NR."; echo; cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null; } > "$RUNNER_TEMP/pr_body.md"
-          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($BACKEND): $TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
+          { echo "Automatisch erstellt vom AI Coding Agent ($AGENT_NAME) zu #$ISSUE_NR."; echo; cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null; } > "$RUNNER_TEMP/pr_body.md"
+          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($AGENT_NAME): $TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Ergebnis kommentieren
@@ -224,9 +298,13 @@ jobs:
           PR_URL: ${{ steps.pr.outputs.url }}
           BRANCH: ${{ steps.br.outputs.branch }}
         run: |
-          name=$([ "$BACKEND" = mistral ] && echo "Mistral" || echo "Claude")
+          status=$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)
           {
-            if [ "$OUTCOME" = "success" ]; then echo "**$name** ist fertig."; else echo "**$name** ist auf einen Fehler gestossen."; fi
+            case "$status" in
+              success) echo "**$AGENT_NAME** ist fertig." ;;
+              partial) echo "**$AGENT_NAME** hat das Schrittlimit erreicht - Teilergebnis gesichert." ;;
+              *) echo "**$AGENT_NAME** ist auf einen Fehler gestossen." ;;
+            esac
             echo
             cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null || echo "(keine Zusammenfassung)"
             echo
@@ -249,7 +327,12 @@ jobs:
           R="${{ github.repository }}"
           gh label create "ai:done" --color 0E8A16 --description "AI-Agent fertig" --force -R "$R" >/dev/null
           gh label create "ai:failed" --color D93F0B --description "AI-Agent mit Fehler" --force -R "$R" >/dev/null
-          args=(--remove-label "in progress")
+          gh label create "ai:partial" --color FBCA04 --description "AI-Agent: Schrittlimit erreicht, Teilergebnis" --force -R "$R" >/dev/null
+          args=(--remove-label "in progress" --remove-label "ai:done" --remove-label "ai:partial" --remove-label "ai:failed")
           [ -n "$TRIGGER_LABEL" ] && args+=(--remove-label "$TRIGGER_LABEL")
-          if [ "$OUTCOME" = "success" ]; then args+=(--add-label "ai:done"); else args+=(--add-label "ai:failed"); fi
+          case "$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)" in
+            success) args+=(--add-label "ai:done") ;;
+            partial) args+=(--add-label "ai:partial") ;;
+            *) args+=(--add-label "ai:failed") ;;
+          esac
           gh issue edit "$ISSUE_NR" -R "$R" "${args[@]}" >/dev/null || true
