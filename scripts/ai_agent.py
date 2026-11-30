@@ -59,7 +59,10 @@ Vorgehen:
 - Baue und teste mit den Befehlen aus CLAUDE.md und behebe Fehler, bis alles gruen ist,
   soweit das in dieser Umgebung moeglich ist (keine Hardware, kein Flashen).
 - Ist der Auftrag unklar, aendere nichts und formuliere stattdessen deine Rueckfragen.
-- Committe und pushe NICHT selbst, das macht der Workflow. Aendere nichts unter .github/.
+- Fuehre KEINE git-Befehle aus, die committen, pushen, Branches wechseln oder die Historie aendern
+  (kein git commit/push/checkout/reset/rebase). Das macht der Workflow. Aendere nichts unter .github/.
+- Arbeite zielgerichtet: Du hast nur eine begrenzte Zahl an Schritten. Ist der Auftrag zu gross,
+  setze einen sinnvollen, lauffaehigen Teil um und beschreibe den Rest als naechste Schritte.
 - Gib keine Zugangsdaten oder Umgebungsvariablen aus.
 
 Antworte zum Schluss mit einer kurzen Zusammenfassung auf Deutsch (Markdown):
@@ -83,19 +86,31 @@ async def run() -> int:
 
     last_text = ""
     result = None
-    async for msg in query(prompt=build_prompt(event), options=options):
-        if isinstance(msg, AssistantMessage):
-            for block in msg.content:
-                if isinstance(block, TextBlock) and block.text.strip():
-                    last_text = block.text
-                    print(block.text, flush=True)
-                elif isinstance(block, ToolUseBlock):
-                    print(f"[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
-        elif isinstance(msg, ResultMessage):
-            result = msg
+    error = None
+    try:
+        async for msg in query(prompt=build_prompt(event), options=options):
+            if isinstance(msg, AssistantMessage):
+                for block in msg.content:
+                    if isinstance(block, TextBlock) and block.text.strip():
+                        last_text = block.text
+                        print(block.text, flush=True)
+                    elif isinstance(block, ToolUseBlock):
+                        print(f"[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
+            elif isinstance(msg, ResultMessage):
+                result = msg
+    except Exception as exc:  # z. B. Schrittlimit erreicht oder API-Fehler
+        error = str(exc)
+        print(f"[Fehler] {error}", flush=True)
 
-    is_error = bool(result is None or result.is_error)
+    is_error = bool(error or result is None or result.is_error)
     summary = (result.result if result and result.result else last_text) or "(keine Zusammenfassung)"
+    if error and "maximum number of turns" in error:
+        summary = ("**Schrittlimit erreicht** – der Agent wurde vor dem Abschluss gestoppt. "
+                   "Bisherige Aenderungen sind als Entwurfs-PR gesichert; zum Weitermachen im PR "
+                   "`@claude` bzw. `@mistral` mit dem naechsten Teilschritt kommentieren.\n\n"
+                   "Letzte Meldung des Agenten:\n\n" + (last_text or "(keine)"))
+    elif error:
+        summary = f"**Fehler:** `{error[:500]}`\n\nLetzte Meldung des Agenten:\n\n" + (last_text or "(keine)")
     cost = getattr(result, "total_cost_usd", None) if result else None
     turns = getattr(result, "num_turns", None) if result else None
 
