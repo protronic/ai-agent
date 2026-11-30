@@ -1,14 +1,14 @@
 name: AI Coding Agent
 
-# @claude …   -> Claude bearbeitet das Issue/den PR (im Kommentar oder im Text eines neuen Issues)
-# @mistral …  -> Mistral bearbeitet das Issue/den PR
-# Nur Org-Mitglieder und Collaborators koennen ausloesen. Logik: protronic/ai-agent
+# Label ai:claude  / Kommentar @claude …   -> Claude bearbeitet das Issue/den PR
+# Label ai:mistral / Kommentar @mistral …  -> Mistral bearbeitet das Issue/den PR
+# Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators. Logik: protronic/ai-agent
 
 on:
   issue_comment:
     types: [created]
   issues:
-    types: [opened]
+    types: [labeled]
 
 jobs:
   agent:
@@ -17,9 +17,7 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        (contains(format('{0} {1}', github.event.issue.title, github.event.issue.body), '@claude') ||
-         contains(format('{0} {1}', github.event.issue.title, github.event.issue.body), '@mistral')) &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association))
+        (github.event.label.name == 'ai:claude' || github.event.label.name == 'ai:mistral'))
     uses: protronic/ai-agent/.github/workflows/ai-agent.yml@main
     permissions:
       contents: write

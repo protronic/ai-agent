@@ -4,15 +4,15 @@ Wiederverwendbarer KI-Coding-Agent für die Repos der Organisation **protronic**
 
 ## AI Coding Agent (`@claude` / `@mistral`)
 
-Ein Kommentar in einem Issue oder Pull Request – oder ein neues Issue, dessen Titel oder Text
-`@claude` bzw. `@mistral` enthält – startet einen Coding-Agenten:
+Ein **Label** am Issue oder ein **Kommentar** in einem Issue/PR startet einen Coding-Agenten:
 
-| Kommentar | Modell | Secret (Org) |
+| Label / Kommentar | Modell | Secret (Org) |
 |---|---|---|
-| `@claude …` | Claude (Python Claude Agent SDK) | `CLAUDE_API_KEY` |
-| `@mistral …` | Mistral Devstral über einen jobinternen LiteLLM-Proxy | `MISTRAL_API_KEY` |
+| `ai:claude` / `@claude …` | Claude (Python Claude Agent SDK) | `CLAUDE_API_KEY` |
+| `ai:mistral` / `@mistral …` | Mistral Devstral über einen jobinternen LiteLLM-Proxy | `MISTRAL_API_KEY` |
 
-- Nur Org-Mitglieder und Collaborators können den Agenten auslösen.
+- Labels setzen kann nur, wer mindestens Triage-Rechte hat; per Kommentar nur Org-Mitglieder und Collaborators.
+- Status am Issue: `in progress` während des Laufs, danach `ai:done` bzw. `ai:failed`. Zum erneuten Starten das Label wieder setzen.
 - **Issue:** Branch `ai/issue-<nr>-<run>`, Pull Request, Zusammenfassung als Kommentar.
 - **Pull Request:** Commit auf den PR-Branch, Zusammenfassung als Kommentar.
 - Änderungen unter `.github/` werden nie mitcommittet.

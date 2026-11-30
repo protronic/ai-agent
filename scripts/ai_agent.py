@@ -1,6 +1,6 @@
 """Coding-Agent fuer Issue-/PR-Kommentare (aufgerufen von .github/workflows/ai-agent.yml).
 
-Liest das GitHub-Ereignis (Kommentar oder neues Issue), baut daraus den Auftrag und laesst den Claude Agent SDK
+Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den Claude Agent SDK
 im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
   - @claude   -> Claude ueber ANTHROPIC_API_KEY
   - @mistral  -> Mistral Devstral ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
@@ -37,6 +37,10 @@ def build_prompt(event: dict) -> str:
     )
     if comment:
         trigger = f"Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:\n{comment['body']}"
+    elif event.get("label"):
+        who = (event.get("sender") or {}).get("login", "?")
+        trigger = (f"@{who} hat das Label \"{event['label']['name']}\" gesetzt und dich damit beauftragt; "
+                   "der Auftrag steht in Titel und Beschreibung oben.")
     else:
         trigger = f"Das Issue wurde von @{issue['user']['login']} eroeffnet; der Auftrag steht in Titel und Beschreibung oben."
     return f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
