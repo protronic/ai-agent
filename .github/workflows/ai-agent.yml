@@ -3,11 +3,11 @@ name: AI Coding Agent (wiederverwendbar)
 # Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
 # workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
 #   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; Teilaufgaben laufen
-#                                        parallel als Subagenten: worker = GLM-5.3, worker-fast = DeepSeek
-#                                        V4.1 Flash (beide von Mistral gehostet)
+#                                        parallel als "worker"-Subagenten auf DeepSeek V4.1 Flash 1017 (Mistral)
 #   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
 #   ai:mistral       / @mistral       -> GLM-5.3 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
 #   ai:mistral-large / @mistral-large -> Mistral Large 4 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
+# Schrittlimits (Standard): Hauptagent 300 (Claude) bzw. 600 (Mistral), jeder Worker 200. Job max. 300 min.
 # Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
 # der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
 # Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
@@ -32,17 +32,25 @@ on:
         type: string
         default: ""
       max-turns:
-        description: "Maximale Agent-Schritte (Claude)"
-        type: number
-        default: 150
-      max-turns-mistral:
-        description: "Maximale Agent-Schritte (Mistral-Modelle)"
+        description: "Maximale Schritte des Hauptagenten (Claude-Varianten)"
         type: number
         default: 300
+      max-turns-mistral:
+        description: "Maximale Schritte des Hauptagenten (Mistral-Varianten)"
+        type: number
+        default: 600
+      max-turns-worker:
+        description: "Maximale Schritte je Worker-Subagent"
+        type: number
+        default: 200
       claude-model:
-        description: "Hauptagent fuer ai:claude / @claude (plant, verteilt, prueft); Worker laufen auf mistral-model"
+        description: "Hauptagent fuer ai:claude / @claude (plant, verteilt, prueft)"
         type: string
         default: "claude-fable-5-2"
+      claude-worker-model:
+        description: "Modell der worker-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
+        type: string
+        default: "mistral/deepseek-v4-1-flash-1017"
       claude-opus-model:
         description: "Hauptagent fuer ai:claude-opus / @claude-opus (direkt, ohne Proxy)"
         type: string
@@ -56,11 +64,11 @@ on:
         type: string
         default: "claude-haiku-5-5"
       fast-worker-model:
-        description: "Modell der worker-fast-Subagenten bei allen Proxy-Varianten (LiteLLM-Name, Mistral-API)"
+        description: "Modell der worker-fast-Subagenten bei ai:mistral und ai:mistral-large (LiteLLM-Name, Mistral-API)"
         type: string
         default: "mistral/deepseek-v4-1-flash-1017"
       mistral-model:
-        description: "Modell fuer ai:mistral / @mistral und Worker-Modell von ai:claude (LiteLLM-Name, Mistral-API)"
+        description: "Hauptagent und worker fuer ai:mistral / @mistral (LiteLLM-Name, Mistral-API)"
         type: string
         default: "mistral/zai-glm-5-3"
       mistral-large-model:
@@ -86,7 +94,7 @@ jobs:
       (github.event_name == 'issues' &&
         contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-large"]'), github.event.label.name))
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     permissions:
       contents: write
       pull-requests: write
@@ -115,16 +123,17 @@ jobs:
           # BACKEND: hybrid/mistral = ueber LiteLLM-Proxy, claude = direkt zur Anthropic-API
           # main = Modellname des Hauptagenten; up/wup/fup = Upstream-Modelle im Proxy (Hauptagent, worker, worker-fast);
           # sm/fsm = Modellnamen, mit denen der Agent SDK die Subagenten "worker" und "worker-fast" aufruft
+          # (fsm leer = es gibt keinen worker-fast)
           case "$v" in
-            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.mistral-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + Mistral-Worker"; mail=noreply@anthropic.com ;;
+            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.claude-worker-model }}"; fup=""; sm="worker-model"; fsm=""; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + DeepSeek-Worker"; mail=noreply@anthropic.com ;;
             claude-opus)   b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; fup=""; sm="${{ inputs.subagent-model }}"; fsm="${{ inputs.fast-subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
             mistral)       b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="${{ inputs.mistral-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
             mistral-large) b=mistral; main="agent-model"; up="${{ inputs.mistral-large-model }}"; wup="${{ inputs.mistral-large-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
           esac
           { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"
             echo "WORKER_UPSTREAM=$wup"; echo "FAST_UPSTREAM=$fup"; echo "SUBAGENT_MODEL=$sm"; echo "FAST_SUBAGENT_MODEL=$fsm"
-            echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
-          echo "Variante: $v -> $n (max. $t Schritte)"
+            echo "MAX_TURNS=$t"; echo "SUBAGENT_MAX_TURNS=${{ inputs.max-turns-worker }}"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
+          echo "Variante: $v -> $n (max. $t Schritte, Worker je max. ${{ inputs.max-turns-worker }})"
 
       - name: Auftrag bestaetigen
         env:
@@ -192,7 +201,7 @@ jobs:
 
       # LiteLLM-Proxy (nur im Job, 127.0.0.1): der Agent SDK kennt nur EINE Basis-URL. Der Proxy leitet den
       # Hauptagenten (z. B. Claude Fable) an Anthropic und die Subagenten an Mistral weiter
-      # (worker = z. B. GLM-5.3, worker-fast = z. B. DeepSeek V4.1 Flash).
+      # (z. B. DeepSeek V4.1 Flash oder GLM-5.3).
       - name: LiteLLM-Proxy starten (Modell-Routing)
         if: env.BACKEND != 'claude'
         env:
@@ -212,7 +221,8 @@ jobs:
           pip install --quiet uv
           uv pip install --system --quiet "litellm[proxy]==1.111.1"
           echo "Starte LiteLLM-Proxy ..."
-          cat > "$RUNNER_TEMP/litellm.yaml" <<EOF
+          cfg="$RUNNER_TEMP/litellm.yaml"
+          cat > "$cfg" <<EOF
           model_list:
             - model_name: ${AGENT_MODEL}
               litellm_params:
@@ -222,14 +232,12 @@ jobs:
               litellm_params:
                 model: ${WORKER_UPSTREAM}
                 api_key: os.environ/MISTRAL_API_KEY
-            - model_name: worker-fast-model
-              litellm_params:
-                model: ${FAST_UPSTREAM}
-                api_key: os.environ/MISTRAL_API_KEY
-          litellm_settings:
-            drop_params: true
           EOF
-          LITELLM_MASTER_KEY="$key" nohup litellm --config "$RUNNER_TEMP/litellm.yaml" --host 127.0.0.1 --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
+          if [ -n "$FAST_UPSTREAM" ]; then
+            printf '  - model_name: worker-fast-model\n    litellm_params:\n      model: %s\n      api_key: os.environ/MISTRAL_API_KEY\n' "$FAST_UPSTREAM" >> "$cfg"
+          fi
+          printf 'litellm_settings:\n  drop_params: true\n' >> "$cfg"
+          LITELLM_MASTER_KEY="$key" nohup litellm --config "$cfg" --host 127.0.0.1 --port 4000 > "$RUNNER_TEMP/litellm.log" 2>&1 &
           for i in $(seq 1 90); do curl -sf http://127.0.0.1:4000/health/liveliness >/dev/null && break; sleep 2; done
           curl -sf http://127.0.0.1:4000/health/liveliness >/dev/null || { tail -n 30 "$RUNNER_TEMP/litellm.log"; exit 1; }
           {

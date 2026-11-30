@@ -102,7 +102,7 @@ async def run() -> int:
         ),
         tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
         model=os.environ.get("SUBAGENT_MODEL") or "inherit",
-        maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "80")),
+        maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "200")),
     )
     agents = {"worker": worker}
     fast_model = os.environ.get("FAST_SUBAGENT_MODEL")
@@ -116,7 +116,7 @@ async def run() -> int:
             prompt=worker.prompt,
             tools=worker.tools,
             model=fast_model,
-            maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "80")),
+            maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "200")),
         )
     options = ClaudeAgentOptions(
         # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
