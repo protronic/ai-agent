@@ -2,11 +2,13 @@ name: AI Coding Agent (wiederverwendbar)
 
 # Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
 # workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
-#   ai:claude        / @claude        -> Claude Sonnet 5.5 (Secret CLAUDE_API_KEY)
-#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5
-#   ai:mistral       / @mistral       -> GLM-5.3, von Mistral in der EU gehostet (Secret MISTRAL_API_KEY)
-#   ai:mistral-large / @mistral-large -> Mistral Large 4
-# Mistral-Modelle laufen ueber einen LiteLLM-Proxy, der nur innerhalb des Jobs auf 127.0.0.1 laeuft.
+#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; Teilaufgaben laufen
+#                                        parallel als "worker"-Subagenten auf GLM-5.3 (Mistral, EU)
+#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5, Worker auf Claude Sonnet 5.5 (rein Anthropic)
+#   ai:mistral       / @mistral       -> GLM-5.3 (Mistral) als Hauptagent und Worker
+#   ai:mistral-large / @mistral-large -> Mistral Large 4 als Hauptagent und Worker
+# Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
+# der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
 # Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
 # Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
 on:
@@ -37,15 +39,19 @@ on:
         type: number
         default: 300
       claude-model:
-        description: "Modell fuer ai:claude / @claude"
+        description: "Hauptagent fuer ai:claude / @claude (plant, verteilt, prueft); Worker laufen auf mistral-model"
         type: string
-        default: "claude-sonnet-5-5"
+        default: "claude-fable-5-2"
       claude-opus-model:
-        description: "Modell fuer ai:claude-opus / @claude-opus"
+        description: "Hauptagent fuer ai:claude-opus / @claude-opus (direkt, ohne Proxy)"
         type: string
         default: "claude-opus-5-5"
+      subagent-model:
+        description: "Worker-Modell fuer ai:claude-opus"
+        type: string
+        default: "claude-sonnet-5-5"
       mistral-model:
-        description: "Modell fuer ai:mistral / @mistral (Mistral-API)"
+        description: "Modell fuer ai:mistral / @mistral und Worker-Modell von ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
         default: "mistral/zai-glm-5-3"
       mistral-large-model:
@@ -97,14 +103,16 @@ jobs:
             elif grep -q '@mistral' <<<"$COMMENT"; then v=mistral
             else v=claude; fi
           fi
+          # BACKEND: hybrid/mistral = ueber LiteLLM-Proxy, claude = direkt zur Anthropic-API
+          # main = Modellname des Hauptagenten, up/wup = Upstream-Modelle im Proxy, sm = Modell der Worker-Subagenten
           case "$v" in
-            claude)        b=claude;  m="${{ inputs.claude-model }}"; mm="";              t="${{ inputs.max-turns }}"; n="Claude Sonnet 5.5"; mail=noreply@anthropic.com ;;
-            claude-opus)   b=claude;  m="${{ inputs.claude-opus-model }}"; mm="";              t="${{ inputs.max-turns }}"; n="Claude Opus 5.5";   mail=noreply@anthropic.com ;;
-            mistral)       b=mistral; m="";              mm="${{ inputs.mistral-model }}"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
-            mistral-large) b=mistral; m="";              mm="${{ inputs.mistral-large-model }}"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4";   mail=noreply@mistral.ai ;;
+            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.mistral-model }}"; sm="worker-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + GLM-5.3-Worker"; mail=noreply@anthropic.com ;;
+            claude-opus)   b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; sm="${{ inputs.subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
+            mistral)       b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="${{ inputs.mistral-model }}"; sm="worker-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
+            mistral-large) b=mistral; main="agent-model"; up="${{ inputs.mistral-large-model }}"; wup="${{ inputs.mistral-large-model }}"; sm="worker-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
           esac
-          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$m"; echo "MISTRAL_MODEL=$mm"
-            echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
+          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"; echo "WORKER_UPSTREAM=$wup"
+            echo "SUBAGENT_MODEL=$sm"; echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
           echo "Variante: $v -> $n (max. $t Schritte)"
 
       - name: Auftrag bestaetigen
@@ -171,12 +179,20 @@ jobs:
       - name: Agent SDK installieren
         run: pip install --quiet "claude-agent-sdk==0.2.189"
 
-      - name: LiteLLM-Proxy fuer Mistral starten
-        if: env.BACKEND == 'mistral'
+      # LiteLLM-Proxy (nur im Job, 127.0.0.1): der Agent SDK kennt nur EINE Basis-URL. Der Proxy leitet den
+      # Hauptagenten (z. B. Claude Fable) an Anthropic und die Worker-Subagenten an Mistral (GLM) weiter.
+      - name: LiteLLM-Proxy starten (Modell-Routing)
+        if: env.BACKEND != 'claude'
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          CLAUDE_UPSTREAM_KEY: ${{ secrets.CLAUDE_API_KEY }}
         run: |
           if [ -z "$MISTRAL_API_KEY" ]; then echo "::error::Secret MISTRAL_API_KEY fehlt"; exit 1; fi
+          mainkey=MISTRAL_API_KEY
+          if [ "$BACKEND" = hybrid ]; then
+            if [ -z "$CLAUDE_UPSTREAM_KEY" ]; then echo "::error::Secret CLAUDE_API_KEY fehlt"; exit 1; fi
+            mainkey=CLAUDE_UPSTREAM_KEY
+          fi
           key="sk-$(openssl rand -hex 32)"
           echo "::add-mask::$key"
           echo "LITELLM_KEY=$key" >> "$GITHUB_ENV"
@@ -186,9 +202,13 @@ jobs:
           echo "Starte LiteLLM-Proxy ..."
           cat > "$RUNNER_TEMP/litellm.yaml" <<EOF
           model_list:
-            - model_name: agent-model
+            - model_name: ${AGENT_MODEL}
               litellm_params:
-                model: ${MISTRAL_MODEL}
+                model: ${MAIN_UPSTREAM}
+                api_key: os.environ/${mainkey}
+            - model_name: worker-model
+              litellm_params:
+                model: ${WORKER_UPSTREAM}
                 api_key: os.environ/MISTRAL_API_KEY
           litellm_settings:
             drop_params: true
@@ -198,12 +218,11 @@ jobs:
           curl -sf http://127.0.0.1:4000/health/liveliness >/dev/null || { tail -n 30 "$RUNNER_TEMP/litellm.log"; exit 1; }
           {
             echo "ANTHROPIC_BASE_URL=http://127.0.0.1:4000"
-            echo "AGENT_MODEL=agent-model"
-            echo "ANTHROPIC_MODEL=agent-model"
-            echo "ANTHROPIC_SMALL_FAST_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_OPUS_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_SONNET_MODEL=agent-model"
-            echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=agent-model"
+            echo "ANTHROPIC_MODEL=$AGENT_MODEL"
+            echo "ANTHROPIC_DEFAULT_OPUS_MODEL=$AGENT_MODEL"
+            echo "ANTHROPIC_DEFAULT_SONNET_MODEL=worker-model"
+            echo "ANTHROPIC_DEFAULT_HAIKU_MODEL=worker-model"
+            echo "ANTHROPIC_SMALL_FAST_MODEL=worker-model"
             echo "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
           } >> "$GITHUB_ENV"
 
@@ -211,7 +230,7 @@ jobs:
         id: agent
         continue-on-error: true
         env:
-          ANTHROPIC_API_KEY: ${{ env.BACKEND == 'mistral' && env.LITELLM_KEY || secrets.CLAUDE_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ env.BACKEND == 'claude' && secrets.CLAUDE_API_KEY || env.LITELLM_KEY }}
         run: python .ai-agent/scripts/ai_agent.py
 
       - name: Aenderungen committen und pushen

@@ -2,18 +2,22 @@
 
 Wiederverwendbarer KI-Coding-Agent für die Repos der Organisation **protronic**.
 
-## AI Coding Agent (`@claude` / `@mistral`)
+## AI Coding Agent (Labels `ai:…` / Kommentare `@…`)
 
 Ein **Label** am Issue oder ein **Kommentar** in einem Issue/PR startet einen Coding-Agenten:
 
-| Label / Kommentar | Modell | Secret (Org) | max. Schritte |
+| Label / Kommentar | Hauptagent | Worker (parallele Teilaufgaben) | max. Schritte |
 |---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Sonnet 5.5 (Python Claude Agent SDK) | `CLAUDE_API_KEY` | 150 |
-| `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | `CLAUDE_API_KEY` | 150 |
-| `ai:mistral` / `@mistral …` | GLM-5.3, von Mistral in der EU gehostet | `MISTRAL_API_KEY` | 300 |
-| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | `MISTRAL_API_KEY` | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | GLM-5.3, von Mistral in der EU gehostet | 150 |
+| `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | 150 |
+| `ai:mistral` / `@mistral …` | GLM-5.3 (Mistral) | GLM-5.3 | 300 |
+| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | Mistral Large 4 | 300 |
 
-Mistral-Modelle laufen über einen LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft.
+Der Hauptagent zerlegt größere Aufträge in unabhängige Teilaufgaben und startet dafür mehrere
+`worker`-Subagenten gleichzeitig (Claude Agent SDK, `agents`). Secrets (Org): `CLAUDE_API_KEY`,
+`MISTRAL_API_KEY`. Der Agent SDK kennt nur eine Basis-URL; deshalb ordnet ein LiteLLM-Proxy, der nur
+im Job auf 127.0.0.1 läuft, die Modelle zu (Fable → Anthropic, Worker → Mistral). `ai:claude-opus`
+spricht direkt mit der Anthropic-API.
 
 - Labels setzen kann nur, wer mindestens Triage-Rechte hat; per Kommentar nur Org-Mitglieder und Collaborators.
 - Status am Issue: `in progress` während des Laufs, danach `ai:done`, `ai:partial` (Schrittlimit erreicht, Teilergebnis als Entwurfs-PR) oder `ai:failed`. Zum erneuten Starten das Label wieder setzen.
@@ -38,7 +42,7 @@ Org-Repo `protronic/.github`, bietet GitHub die Vorlage unter **Actions → New 
         npm install --no-audit --no-fund
 ```
 
-Weitere Eingaben: `max-turns` (Claude, Standard 150), `max-turns-mistral` (Standard 300), `claude-model`, `claude-opus-model`, `mistral-model` (Standard `mistral/zai-glm-5-3`), `mistral-large-model` (Standard `mistral/mistral-large-4`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
+Weitere Eingaben: `max-turns` (Claude, Standard 150), `max-turns-mistral` (Standard 300), `claude-model` (Standard `claude-fable-5-2`), `claude-opus-model`, `subagent-model` (Worker von `ai:claude-opus`, Standard `claude-sonnet-5-5`), `mistral-model` (Standard `mistral/zai-glm-5-3`, auch Worker-Modell von `ai:claude`), `mistral-large-model` (Standard `mistral/mistral-large-4`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
 
 Projektregeln (Build- und Testbefehle, Stil, Verbote) gehören in die `CLAUDE.md` des
 jeweiligen Repos; der Agent liest sie bei jedem Lauf.

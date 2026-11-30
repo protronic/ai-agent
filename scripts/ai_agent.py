@@ -1,11 +1,12 @@
-"""Coding-Agent fuer Issue-/PR-Kommentare (aufgerufen von .github/workflows/ai-agent.yml).
+"""Coding-Agent fuer Issues/PRs (aufgerufen von .github/workflows/ai-agent.yml).
 
-Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den Claude Agent SDK
-im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
-  - ai:claude / ai:claude-opus -> Claude Sonnet 5.5 bzw. Opus 5.5 ueber ANTHROPIC_API_KEY
-  - ai:mistral / ai:mistral-large -> GLM-5.3 bzw. Mistral Large 4 (Mistral) ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
+Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den
+Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung:
+  - AGENT_MODEL     Hauptagent (plant, verteilt, fuehrt zusammen), z. B. claude-fable-5-2
+  - SUBAGENT_MODEL  Modell der parallelen "worker"-Subagenten, z. B. claude-sonnet-5-5 oder "inherit"
+  - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
-Die Zusammenfassung landet in $RUNNER_TEMP/agent_result.md.
+Ergebnis: $RUNNER_TEMP/agent_result.md (Zusammenfassung) und agent_status (success|partial|error).
 """
 
 import asyncio
@@ -14,6 +15,7 @@ import os
 import sys
 
 from claude_agent_sdk import (
+    AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
@@ -61,6 +63,13 @@ Vorgehen:
 - Ist der Auftrag unklar, aendere nichts und formuliere stattdessen deine Rueckfragen.
 - Fuehre KEINE git-Befehle aus, die committen, pushen, Branches wechseln oder die Historie aendern
   (kein git commit/push/checkout/reset/rebase). Das macht der Workflow. Aendere nichts unter .github/.
+- Teilaufgaben parallel: Besteht der Auftrag aus mehreren voneinander unabhaengigen Teilaufgaben
+  (verschiedene Dateien/Module, Recherche neben Umsetzung), dann plane zuerst und starte dafuer mehrere
+  `worker`-Subagenten GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort. Gib jedem Worker einen
+  vollstaendigen, eigenstaendigen Auftrag: Ziel, betroffene Dateien, Schnittstellen zu den anderen Teilen,
+  Build-/Testbefehl und was er zurueckmelden soll. Zwei Worker duerfen nie dieselbe Datei aendern.
+  Du fuehrst die Ergebnisse zusammen und baust und testest am Ende selbst das Ganze.
+  Kleine oder eng verzahnte Auftraege erledigst du direkt, ohne Subagenten.
 - Arbeite zielgerichtet: Du hast nur eine begrenzte Zahl an Schritten. Ist der Auftrag zu gross,
   setze einen sinnvollen, lauffaehigen Teil um und beschreibe den Rest als naechste Schritte.
 - Gib keine Zugangsdaten oder Umgebungsvariablen aus.
@@ -75,8 +84,28 @@ async def run() -> int:
     with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
+    worker = AgentDefinition(
+        description=(
+            "Setzt eine klar abgegrenzte Teilaufgabe eigenstaendig um (Code lesen/schreiben/aendern, bauen, "
+            "testen, recherchieren). Fuer unabhaengige Teilaufgaben mehrere Worker parallel starten."
+        ),
+        prompt=(
+            "Du bist ein Worker eines Coding-Agenten und arbeitest im Checkout des Repositorys. "
+            "Lies zuerst CLAUDE.md bzw. AGENTS.md und halte dich daran. Erledige genau die beschriebene "
+            "Teilaufgabe und aendere nur die Dateien, die dazu gehoeren; andere Worker arbeiten gleichzeitig "
+            "an anderen Dateien. Keine git-Befehle, die committen, pushen, Branches wechseln oder die Historie "
+            "aendern. Nichts unter .github/ aendern. Keine Zugangsdaten oder Umgebungsvariablen ausgeben. "
+            "Melde am Ende kurz auf Deutsch zurueck: was du geaendert hast (Dateien), Build-/Testergebnis, "
+            "offene Punkte."
+        ),
+        tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
+        model=os.environ.get("SUBAGENT_MODEL") or "inherit",
+        maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "80")),
+    )
     options = ClaudeAgentOptions(
-        allowed_tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
+        # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
+        allowed_tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "Task"],
+        agents={"worker": worker},
         permission_mode="acceptEdits",
         setting_sources=["project"],
         max_turns=int(os.environ.get("MAX_TURNS", "40")),
@@ -87,15 +116,29 @@ async def run() -> int:
     last_text = ""
     result = None
     error = None
+    subagents = 0
+    models = set()
     try:
         async for msg in query(prompt=build_prompt(event), options=options):
             if isinstance(msg, AssistantMessage):
+                is_sub = bool(getattr(msg, "parent_tool_use_id", None))
+                if getattr(msg, "model", None):
+                    models.add(msg.model)
                 for block in msg.content:
                     if isinstance(block, TextBlock) and block.text.strip():
-                        last_text = block.text
-                        print(block.text, flush=True)
+                        if is_sub:
+                            print("  [worker] " + block.text.replace("\n", "\n  [worker] "), flush=True)
+                        else:
+                            last_text = block.text
+                            print(block.text, flush=True)
                     elif isinstance(block, ToolUseBlock):
-                        print(f"[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
+                        if block.name in ("Agent", "Task"):
+                            subagents += 1
+                            desc = block.input.get("description") or str(block.input.get("prompt", ""))[:120]
+                            print(f"[Subagent {subagents}] {block.input.get('subagent_type', '?')}: {desc}", flush=True)
+                        else:
+                            prefix = "  [worker] " if is_sub else ""
+                            print(f"{prefix}[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
             elif isinstance(msg, ResultMessage):
                 result = msg
     except Exception as exc:  # z. B. Schrittlimit erreicht oder API-Fehler
@@ -107,7 +150,7 @@ async def run() -> int:
     if error and "maximum number of turns" in error:
         summary = ("**Schrittlimit erreicht** – der Agent wurde vor dem Abschluss gestoppt. "
                    "Bisherige Aenderungen sind als Entwurfs-PR gesichert; zum Weitermachen im PR "
-                   "`@claude` bzw. `@mistral` mit dem naechsten Teilschritt kommentieren.\n\n"
+                   "denselben Agenten per Kommentar (z. B. `@claude` oder `@mistral`) mit dem naechsten Teilschritt beauftragen.\n\n"
                    "Letzte Meldung des Agenten:\n\n" + (last_text or "(keine)"))
     elif error:
         summary = f"**Fehler:** `{error[:500]}`\n\nLetzte Meldung des Agenten:\n\n" + (last_text or "(keine)")
@@ -118,18 +161,27 @@ async def run() -> int:
     with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_status"), "w", encoding="utf-8") as f:
         f.write(status)
 
+    if result and getattr(result, "model_usage", None):
+        models.update(result.model_usage.keys())
+    via_proxy = bool(os.environ.get("ANTHROPIC_BASE_URL"))
+
     footer = []
     if turns is not None:
         footer.append(f"{turns} Schritte")
+    if subagents:
+        footer.append(f"{subagents} Subagenten")
+    if models and not via_proxy:
+        footer.append("Modelle: " + ", ".join(sorted(models)))
     # Kostenangabe nur fuer Claude; bei Mistral rechnet Claude Code mit Anthropic-Preisen (falsch).
-    if cost and not os.environ.get("ANTHROPIC_BASE_URL"):
+    if cost and not via_proxy:
         footer.append(f"ca. {cost:.2f} $")
     with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_result.md"), "w", encoding="utf-8") as f:
         f.write(summary.strip() + "\n")
         if footer:
             f.write("\n<sub>" + " · ".join(footer) + "</sub>\n")
 
-    print(json.dumps({"is_error": is_error, "turns": turns, "cost": cost}), flush=True)
+    print(json.dumps({"status": status, "turns": turns, "cost": cost, "subagents": subagents,
+                      "models": sorted(models)}), flush=True)
     return 1 if is_error else 0
 
 
