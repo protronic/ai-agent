@@ -2,8 +2,8 @@
 
 Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den Claude Agent SDK
 im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
-  - ai:claude / @claude   -> Claude ueber ANTHROPIC_API_KEY
-  - ai:mistral / @mistral -> GLM-5.3 (von Mistral gehostet) ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
+  - ai:claude / ai:claude-opus -> Claude Sonnet 5.5 bzw. Opus 5.5 ueber ANTHROPIC_API_KEY
+  - ai:mistral / ai:mistral-large -> GLM-5.3 bzw. Mistral Large 4 (Mistral) ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
 Die Zusammenfassung landet in $RUNNER_TEMP/agent_result.md.
 """
@@ -113,6 +113,10 @@ async def run() -> int:
         summary = f"**Fehler:** `{error[:500]}`\n\nLetzte Meldung des Agenten:\n\n" + (last_text or "(keine)")
     cost = getattr(result, "total_cost_usd", None) if result else None
     turns = getattr(result, "num_turns", None) if result else None
+
+    status = "success" if not is_error else ("partial" if error and "maximum number of turns" in error else "error")
+    with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_status"), "w", encoding="utf-8") as f:
+        f.write(status)
 
     footer = []
     if turns is not None:

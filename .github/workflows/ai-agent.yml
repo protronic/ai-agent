@@ -2,13 +2,13 @@ name: AI Coding Agent (wiederverwendbar)
 
 # Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
 # workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
-#   Label ai:claude / Kommentar @claude   -> Claude (Python Claude Agent SDK, Secret CLAUDE_API_KEY)
-#   Label ai:mistral / Kommentar @mistral -> derselbe Agent mit Mistral (Secret MISTRAL_API_KEY) ueber
-#                einen LiteLLM-Proxy, der nur innerhalb des Jobs auf 127.0.0.1 laeuft
-# Labels setzen duerfen nur Personen mit mind. Triage-Rechten; Kommentare nur Mitglieder/Collaborators.
-# Waehrend des Laufs traegt das Issue "in progress", danach "ai:done" bzw. "ai:failed".
-# Issue: Branch ai/issue-<nr>-<run> + Pull Request. PR: Commit auf den PR-Branch.
-
+#   ai:claude        / @claude        -> Claude Sonnet 5.5 (Secret CLAUDE_API_KEY)
+#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5
+#   ai:mistral       / @mistral       -> GLM-5.3, von Mistral in der EU gehostet (Secret MISTRAL_API_KEY)
+#   ai:mistral-large / @mistral-large -> Mistral Large 4
+# Mistral-Modelle laufen ueber einen LiteLLM-Proxy, der nur innerhalb des Jobs auf 127.0.0.1 laeuft.
+# Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
+# Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
 on:
   workflow_call:
     inputs:
@@ -31,15 +31,27 @@ on:
       max-turns:
         description: "Maximale Agent-Schritte (Claude)"
         type: number
-        default: 60
+        default: 150
       max-turns-mistral:
-        description: "Maximale Agent-Schritte (Mistral)"
+        description: "Maximale Agent-Schritte (Mistral-Modelle)"
         type: number
-        default: 80
+        default: 300
+      claude-model:
+        description: "Modell fuer ai:claude / @claude"
+        type: string
+        default: "claude-sonnet-5-5"
+      claude-opus-model:
+        description: "Modell fuer ai:claude-opus / @claude-opus"
+        type: string
+        default: "claude-opus-5-5"
       mistral-model:
-        description: "Modell fuer ai:mistral/@mistral (Mistral-API, z. B. mistral/zai-glm-5-3, mistral/mistral-large-4, mistral/devstral-latest)"
+        description: "Modell fuer ai:mistral / @mistral (Mistral-API)"
         type: string
         default: "mistral/zai-glm-5-3"
+      mistral-large-model:
+        description: "Modell fuer ai:mistral-large / @mistral-large (Mistral-API)"
+        type: string
+        default: "mistral/mistral-large-4"
       agent-ref:
         description: "Ref von protronic/ai-agent, aus dem das Agent-Skript kommt"
         type: string
@@ -57,9 +69,9 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        (github.event.label.name == 'ai:claude' || github.event.label.name == 'ai:mistral'))
+        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-large"]'), github.event.label.name))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: write
       pull-requests: write
@@ -68,11 +80,33 @@ jobs:
       group: ai-agent-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
     env:
-      BACKEND: ${{ ((github.event_name == 'issues' && github.event.label.name == 'ai:mistral') || (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@mistral'))) && 'mistral' || 'claude' }}
       AUTHOR: ${{ github.event_name == 'issues' && github.event.sender.login || github.event.comment.user.login }}
       TRIGGER_LABEL: ${{ github.event.label.name }}
       ISSUE_NR: ${{ github.event.issue.number }}
     steps:
+      - name: Modell bestimmen
+        env:
+          LABEL: ${{ github.event.label.name }}
+          COMMENT: ${{ github.event.comment.body }}
+        run: |
+          v=""
+          case "$LABEL" in ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral-large) v=mistral-large;; ai:mistral) v=mistral;; esac
+          if [ -z "$v" ]; then
+            if   grep -q '@claude-opus' <<<"$COMMENT"; then v=claude-opus
+            elif grep -q '@mistral-large' <<<"$COMMENT"; then v=mistral-large
+            elif grep -q '@mistral' <<<"$COMMENT"; then v=mistral
+            else v=claude; fi
+          fi
+          case "$v" in
+            claude)        b=claude;  m="${{ inputs.claude-model }}"; mm="";              t="${{ inputs.max-turns }}"; n="Claude Sonnet 5.5"; mail=noreply@anthropic.com ;;
+            claude-opus)   b=claude;  m="${{ inputs.claude-opus-model }}"; mm="";              t="${{ inputs.max-turns }}"; n="Claude Opus 5.5";   mail=noreply@anthropic.com ;;
+            mistral)       b=mistral; m="";              mm="${{ inputs.mistral-model }}"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
+            mistral-large) b=mistral; m="";              mm="${{ inputs.mistral-large-model }}"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4";   mail=noreply@mistral.ai ;;
+          esac
+          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$m"; echo "MISTRAL_MODEL=$mm"
+            echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
+          echo "Variante: $v -> $n (max. $t Schritte)"
+
       - name: Auftrag bestaetigen
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,7 +175,6 @@ jobs:
         if: env.BACKEND == 'mistral'
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          MISTRAL_MODEL: ${{ inputs.mistral-model }}
         run: |
           if [ -z "$MISTRAL_API_KEY" ]; then echo "::error::Secret MISTRAL_API_KEY fehlt"; exit 1; fi
           key="sk-$(openssl rand -hex 32)"
@@ -179,7 +212,6 @@ jobs:
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ env.BACKEND == 'mistral' && env.LITELLM_KEY || secrets.CLAUDE_API_KEY }}
-          MAX_TURNS: ${{ env.BACKEND == 'mistral' && inputs.max-turns-mistral || inputs.max-turns }}
         run: python .ai-agent/scripts/ai_agent.py
 
       - name: Aenderungen committen und pushen
@@ -187,7 +219,6 @@ jobs:
         if: always()
         env:
           BASE: ${{ steps.br.outputs.base }}
-          COAUTHOR: ${{ env.BACKEND == 'mistral' && 'Mistral <noreply@mistral.ai>' || 'Claude <noreply@anthropic.com>' }}
         run: |
           # Falls der Agent selbst committet hat: auf den Ausgangsstand zuruecksetzen (Aenderungen bleiben),
           # dann alles ausser .github/ neu committen.
@@ -195,8 +226,8 @@ jobs:
           git add -A
           git reset -q -- .github .ai-agent 2>/dev/null || true
           if git diff --cached --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git commit -q -m "Fix: Agent-Aenderungen zu #$ISSUE_NR ($BACKEND)" \
-            -m "Ausgeloest von @$AUTHOR in #$ISSUE_NR." -m "Co-Authored-By: $COAUTHOR"
+          git commit -q -m "Fix: Agent-Aenderungen zu #$ISSUE_NR ($AGENT_NAME)" \
+            -m "Ausgeloest von @$AUTHOR in #$ISSUE_NR." -m "Co-Authored-By: $AGENT_NAME <$AGENT_MAIL>"
           if git push -u origin HEAD; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=push_failed" >> "$GITHUB_OUTPUT"; fi
 
       - name: Pull Request anlegen
@@ -210,8 +241,8 @@ jobs:
           HEAD_BRANCH: ${{ steps.br.outputs.branch }}
         run: |
           DRAFT=""; [ "$OUTCOME" = "success" ] || DRAFT="--draft"
-          { echo "Automatisch erstellt vom AI Coding Agent ($BACKEND) zu #$ISSUE_NR."; echo; cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null; } > "$RUNNER_TEMP/pr_body.md"
-          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($BACKEND): $TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
+          { echo "Automatisch erstellt vom AI Coding Agent ($AGENT_NAME) zu #$ISSUE_NR."; echo; cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null; } > "$RUNNER_TEMP/pr_body.md"
+          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($AGENT_NAME): $TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Ergebnis kommentieren
@@ -224,9 +255,13 @@ jobs:
           PR_URL: ${{ steps.pr.outputs.url }}
           BRANCH: ${{ steps.br.outputs.branch }}
         run: |
-          name=$([ "$BACKEND" = mistral ] && echo "Mistral" || echo "Claude")
+          status=$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)
           {
-            if [ "$OUTCOME" = "success" ]; then echo "**$name** ist fertig."; else echo "**$name** ist auf einen Fehler gestossen."; fi
+            case "$status" in
+              success) echo "**$AGENT_NAME** ist fertig." ;;
+              partial) echo "**$AGENT_NAME** hat das Schrittlimit erreicht - Teilergebnis gesichert." ;;
+              *) echo "**$AGENT_NAME** ist auf einen Fehler gestossen." ;;
+            esac
             echo
             cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null || echo "(keine Zusammenfassung)"
             echo
@@ -249,7 +284,12 @@ jobs:
           R="${{ github.repository }}"
           gh label create "ai:done" --color 0E8A16 --description "AI-Agent fertig" --force -R "$R" >/dev/null
           gh label create "ai:failed" --color D93F0B --description "AI-Agent mit Fehler" --force -R "$R" >/dev/null
-          args=(--remove-label "in progress")
+          gh label create "ai:partial" --color FBCA04 --description "AI-Agent: Schrittlimit erreicht, Teilergebnis" --force -R "$R" >/dev/null
+          args=(--remove-label "in progress" --remove-label "ai:done" --remove-label "ai:partial" --remove-label "ai:failed")
           [ -n "$TRIGGER_LABEL" ] && args+=(--remove-label "$TRIGGER_LABEL")
-          if [ "$OUTCOME" = "success" ]; then args+=(--add-label "ai:done"); else args+=(--add-label "ai:failed"); fi
+          case "$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)" in
+            success) args+=(--add-label "ai:done") ;;
+            partial) args+=(--add-label "ai:partial") ;;
+            *) args+=(--add-label "ai:failed") ;;
+          esac
           gh issue edit "$ISSUE_NR" -R "$R" "${args[@]}" >/dev/null || true

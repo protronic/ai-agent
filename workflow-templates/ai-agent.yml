@@ -1,9 +1,10 @@
 name: AI Coding Agent
 
-# Label ai:claude  / Kommentar @claude …   -> Claude bearbeitet das Issue/den PR
-# Label ai:mistral / Kommentar @mistral …  -> Mistral bearbeitet das Issue/den PR
+# Label ai:claude        / Kommentar @claude        -> Claude Sonnet 5.5
+# Label ai:claude-opus   / Kommentar @claude-opus   -> Claude Opus 5.5
+# Label ai:mistral       / Kommentar @mistral       -> GLM-5.3 (von Mistral in der EU gehostet)
+# Label ai:mistral-large / Kommentar @mistral-large -> Mistral Large 4
 # Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators. Logik: protronic/ai-agent
-
 on:
   issue_comment:
     types: [created]
@@ -17,7 +18,7 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        (github.event.label.name == 'ai:claude' || github.event.label.name == 'ai:mistral'))
+        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-large"]'), github.event.label.name))
     uses: protronic/ai-agent/.github/workflows/ai-agent.yml@main
     permissions:
       contents: write
