@@ -3,7 +3,8 @@
 Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den
 Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung:
   - AGENT_MODEL     Hauptagent (plant, verteilt, fuehrt zusammen), z. B. claude-fable-5-2
-  - SUBAGENT_MODEL  Modell der parallelen "worker"-Subagenten, z. B. claude-sonnet-5-5 oder "inherit"
+  - SUBAGENT_MODEL       Modell der parallelen "worker"-Subagenten (anspruchsvolle Teilaufgaben)
+  - FAST_SUBAGENT_MODEL  optional: Modell der "worker-fast"-Subagenten (einfache Teilaufgaben)
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
 Ergebnis: $RUNNER_TEMP/agent_result.md (Zusammenfassung) und agent_status (success|partial|error).
@@ -65,7 +66,8 @@ Vorgehen:
   (kein git commit/push/checkout/reset/rebase). Das macht der Workflow. Aendere nichts unter .github/.
 - Teilaufgaben parallel: Besteht der Auftrag aus mehreren voneinander unabhaengigen Teilaufgaben
   (verschiedene Dateien/Module, Recherche neben Umsetzung), dann plane zuerst und starte dafuer mehrere
-  `worker`-Subagenten GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort. Gib jedem Worker einen
+  Subagenten GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort: `worker` fuer anspruchsvolle
+  Umsetzung, `worker-fast` (falls vorhanden) fuer einfache oder mechanische Teile. Gib jedem Worker einen
   vollstaendigen, eigenstaendigen Auftrag: Ziel, betroffene Dateien, Schnittstellen zu den anderen Teilen,
   Build-/Testbefehl und was er zurueckmelden soll. Zwei Worker duerfen nie dieselbe Datei aendern.
   Du fuehrst die Ergebnisse zusammen und baust und testest am Ende selbst das Ganze.
@@ -102,10 +104,24 @@ async def run() -> int:
         model=os.environ.get("SUBAGENT_MODEL") or "inherit",
         maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "80")),
     )
+    agents = {"worker": worker}
+    fast_model = os.environ.get("FAST_SUBAGENT_MODEL")
+    if fast_model:
+        agents["worker-fast"] = AgentDefinition(
+            description=(
+                "Schneller, guenstiger Worker fuer einfache, klar umrissene Teilaufgaben: Dateien suchen und "
+                "lesen, Recherche, Boilerplate, mechanische oder kleine Aenderungen, einzelne Befehle ausfuehren. "
+                "Fuer anspruchsvolle Umsetzung oder Fehlersuche stattdessen `worker` nehmen."
+            ),
+            prompt=worker.prompt,
+            tools=worker.tools,
+            model=fast_model,
+            maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "80")),
+        )
     options = ClaudeAgentOptions(
         # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
         allowed_tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "Task"],
-        agents={"worker": worker},
+        agents=agents,
         permission_mode="acceptEdits",
         setting_sources=["project"],
         max_turns=int(os.environ.get("MAX_TURNS", "40")),

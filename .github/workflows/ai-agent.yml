@@ -3,10 +3,11 @@ name: AI Coding Agent (wiederverwendbar)
 # Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
 # workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
 #   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; Teilaufgaben laufen
-#                                        parallel als "worker"-Subagenten auf GLM-5.3 (Mistral, EU)
-#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5, Worker auf Claude Sonnet 5.5 (rein Anthropic)
-#   ai:mistral       / @mistral       -> GLM-5.3 (Mistral) als Hauptagent und Worker
-#   ai:mistral-large / @mistral-large -> Mistral Large 4 als Hauptagent und Worker
+#                                        parallel als Subagenten: worker = GLM-5.3, worker-fast = DeepSeek
+#                                        V4.1 Flash (beide von Mistral gehostet)
+#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
+#   ai:mistral       / @mistral       -> GLM-5.3 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
+#   ai:mistral-large / @mistral-large -> Mistral Large 4 als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash
 # Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
 # der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
 # Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
@@ -47,9 +48,17 @@ on:
         type: string
         default: "claude-opus-5-5"
       subagent-model:
-        description: "Worker-Modell fuer ai:claude-opus"
+        description: "Modell der worker-Subagenten bei ai:claude-opus"
         type: string
         default: "claude-sonnet-5-5"
+      fast-subagent-model:
+        description: "Modell der worker-fast-Subagenten bei ai:claude-opus"
+        type: string
+        default: "claude-haiku-5-5"
+      fast-worker-model:
+        description: "Modell der worker-fast-Subagenten bei allen Proxy-Varianten (LiteLLM-Name, Mistral-API)"
+        type: string
+        default: "mistral/deepseek-v4-1-flash-1017"
       mistral-model:
         description: "Modell fuer ai:mistral / @mistral und Worker-Modell von ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
@@ -104,15 +113,17 @@ jobs:
             else v=claude; fi
           fi
           # BACKEND: hybrid/mistral = ueber LiteLLM-Proxy, claude = direkt zur Anthropic-API
-          # main = Modellname des Hauptagenten, up/wup = Upstream-Modelle im Proxy, sm = Modell der Worker-Subagenten
+          # main = Modellname des Hauptagenten; up/wup/fup = Upstream-Modelle im Proxy (Hauptagent, worker, worker-fast);
+          # sm/fsm = Modellnamen, mit denen der Agent SDK die Subagenten "worker" und "worker-fast" aufruft
           case "$v" in
-            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.mistral-model }}"; sm="worker-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + GLM-5.3-Worker"; mail=noreply@anthropic.com ;;
-            claude-opus)   b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; sm="${{ inputs.subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
-            mistral)       b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="${{ inputs.mistral-model }}"; sm="worker-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
-            mistral-large) b=mistral; main="agent-model"; up="${{ inputs.mistral-large-model }}"; wup="${{ inputs.mistral-large-model }}"; sm="worker-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
+            claude)        b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.mistral-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + Mistral-Worker"; mail=noreply@anthropic.com ;;
+            claude-opus)   b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; fup=""; sm="${{ inputs.subagent-model }}"; fsm="${{ inputs.fast-subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
+            mistral)       b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="${{ inputs.mistral-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.3 (Mistral)"; mail=noreply@mistral.ai ;;
+            mistral-large) b=mistral; main="agent-model"; up="${{ inputs.mistral-large-model }}"; wup="${{ inputs.mistral-large-model }}"; fup="${{ inputs.fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
           esac
-          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"; echo "WORKER_UPSTREAM=$wup"
-            echo "SUBAGENT_MODEL=$sm"; echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
+          { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"
+            echo "WORKER_UPSTREAM=$wup"; echo "FAST_UPSTREAM=$fup"; echo "SUBAGENT_MODEL=$sm"; echo "FAST_SUBAGENT_MODEL=$fsm"
+            echo "MAX_TURNS=$t"; echo "AGENT_NAME=$n"; echo "AGENT_MAIL=$mail"; } >> "$GITHUB_ENV"
           echo "Variante: $v -> $n (max. $t Schritte)"
 
       - name: Auftrag bestaetigen
@@ -180,7 +191,8 @@ jobs:
         run: pip install --quiet "claude-agent-sdk==0.2.189"
 
       # LiteLLM-Proxy (nur im Job, 127.0.0.1): der Agent SDK kennt nur EINE Basis-URL. Der Proxy leitet den
-      # Hauptagenten (z. B. Claude Fable) an Anthropic und die Worker-Subagenten an Mistral (GLM) weiter.
+      # Hauptagenten (z. B. Claude Fable) an Anthropic und die Subagenten an Mistral weiter
+      # (worker = z. B. GLM-5.3, worker-fast = z. B. DeepSeek V4.1 Flash).
       - name: LiteLLM-Proxy starten (Modell-Routing)
         if: env.BACKEND != 'claude'
         env:
@@ -209,6 +221,10 @@ jobs:
             - model_name: worker-model
               litellm_params:
                 model: ${WORKER_UPSTREAM}
+                api_key: os.environ/MISTRAL_API_KEY
+            - model_name: worker-fast-model
+              litellm_params:
+                model: ${FAST_UPSTREAM}
                 api_key: os.environ/MISTRAL_API_KEY
           litellm_settings:
             drop_params: true
