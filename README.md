@@ -9,7 +9,7 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue/PR startet einen Co
 | Label / Kommentar | Modell | Secret (Org) |
 |---|---|---|
 | `ai:claude` / `@claude …` | Claude (Python Claude Agent SDK) | `CLAUDE_API_KEY` |
-| `ai:mistral` / `@mistral …` | Mistral Devstral über einen jobinternen LiteLLM-Proxy | `MISTRAL_API_KEY` |
+| `ai:mistral` / `@mistral …` | GLM-5.3, von Mistral in der EU gehostet, über einen jobinternen LiteLLM-Proxy | `MISTRAL_API_KEY` |
 
 - Labels setzen kann nur, wer mindestens Triage-Rechte hat; per Kommentar nur Org-Mitglieder und Collaborators.
 - Status am Issue: `in progress` während des Laufs, danach `ai:done` bzw. `ai:failed`. Zum erneuten Starten das Label wieder setzen.
@@ -35,7 +35,7 @@ Org-Repo `protronic/.github`, bietet GitHub die Vorlage unter **Actions → New 
 ```
 
 Weitere Eingaben: `max-turns` (Claude, Standard 60), `max-turns-mistral` (Standard 80), `mistral-model` (Standard
-`mistral/devstral-latest`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
+`mistral/zai-glm-5-3`; Alternativen z. B. `mistral/mistral-large-4`, `mistral/devstral-latest`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
 
 Projektregeln (Build- und Testbefehle, Stil, Verbote) gehören in die `CLAUDE.md` des
 jeweiligen Repos; der Agent liest sie bei jedem Lauf.

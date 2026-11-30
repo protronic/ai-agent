@@ -2,8 +2,8 @@
 
 Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den Claude Agent SDK
 im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
-  - @claude   -> Claude ueber ANTHROPIC_API_KEY
-  - @mistral  -> Mistral Devstral ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
+  - ai:claude / @claude   -> Claude ueber ANTHROPIC_API_KEY
+  - ai:mistral / @mistral -> GLM-5.3 (von Mistral gehostet) ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
 Die Zusammenfassung landet in $RUNNER_TEMP/agent_result.md.
 """
