@@ -5,6 +5,7 @@ name: AI Coding Agent (wiederverwendbar)
 #   @claude   -> Claude (Python Claude Agent SDK, Secret CLAUDE_API_KEY, Max-API-Guthaben)
 #   @mistral  -> derselbe Agent mit Mistral (Secret MISTRAL_API_KEY) ueber einen LiteLLM-Proxy,
 #                der nur innerhalb des Jobs auf 127.0.0.1 laeuft
+# Ausloeser: Kommentar oder neues Issue (Titel/Text) mit @claude bzw. @mistral.
 # Issue: Branch ai/issue-<nr>-<run> + Pull Request. PR: Commit auf den PR-Branch.
 
 on:
@@ -47,8 +48,13 @@ on:
 jobs:
   run-agent:
     if: >-
-      (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
-      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+      (github.event_name == 'issue_comment' &&
+        (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'issues' &&
+        (contains(format('{0} {1}', github.event.issue.title, github.event.issue.body), '@claude') ||
+         contains(format('{0} {1}', github.event.issue.title, github.event.issue.body), '@mistral')) &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -59,13 +65,17 @@ jobs:
       group: ai-agent-${{ github.repository }}-${{ github.event.issue.number }}
       cancel-in-progress: false
     env:
-      BACKEND: ${{ contains(github.event.comment.body, '@mistral') && 'mistral' || 'claude' }}
+      BACKEND: ${{ contains(github.event_name == 'issues' && format('{0} {1}', github.event.issue.title, github.event.issue.body) || github.event.comment.body, '@mistral') && 'mistral' || 'claude' }}
+      AUTHOR: ${{ github.event_name == 'issues' && github.event.issue.user.login || github.event.comment.user.login }}
       ISSUE_NR: ${{ github.event.issue.number }}
     steps:
       - name: Auftrag bestaetigen
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/${{ github.repository }}/issues/comments/${{ github.event.comment.id }}/reactions" -f content=eyes >/dev/null
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          if [ -n "$COMMENT_ID" ]; then url="repos/${{ github.repository }}/issues/comments/$COMMENT_ID/reactions"; else url="repos/${{ github.repository }}/issues/$ISSUE_NR/reactions"; fi
+          gh api -X POST "$url" -f content=eyes >/dev/null
 
       - uses: actions/checkout@v6
         with:
@@ -166,7 +176,6 @@ jobs:
         id: push
         if: always()
         env:
-          AUTHOR: ${{ github.event.comment.user.login }}
           COAUTHOR: ${{ env.BACKEND == 'mistral' && 'Mistral <noreply@mistral.ai>' || 'Claude <noreply@anthropic.com>' }}
         run: |
           git add -A
