@@ -1,6 +1,6 @@
 """Coding-Agent fuer Issue-/PR-Kommentare (aufgerufen von .github/workflows/ai-agent.yml).
 
-Liest das GitHub-Ereignis, baut daraus den Auftrag und laesst den Claude Agent SDK
+Liest das GitHub-Ereignis (Kommentar oder neues Issue), baut daraus den Auftrag und laesst den Claude Agent SDK
 im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
   - @claude   -> Claude ueber ANTHROPIC_API_KEY
   - @mistral  -> Mistral Devstral ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
@@ -25,7 +25,7 @@ from claude_agent_sdk import (
 
 def build_prompt(event: dict) -> str:
     issue = event["issue"]
-    comment = event["comment"]
+    comment = event.get("comment")
     is_pr = bool(issue.get("pull_request"))
     art = "Pull Request" if is_pr else "Issue"
     base = event["repository"].get("default_branch", "main")
@@ -35,6 +35,10 @@ def build_prompt(event: dict) -> str:
         if is_pr
         else "- Ein neuer Branch fuer dieses Issue ist ausgecheckt.\n"
     )
+    if comment:
+        trigger = f"Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:\n{comment['body']}"
+    else:
+        trigger = f"Das Issue wurde von @{issue['user']['login']} eroeffnet; der Auftrag steht in Titel und Beschreibung oben."
     return f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
 Das Arbeitsverzeichnis ist der Checkout des Repositorys.
 
@@ -43,8 +47,7 @@ Auftrag aus {art} #{issue['number']}: "{issue['title']}"
 Beschreibung des {art}s:
 {issue.get('body') or '(keine Beschreibung)'}
 
-Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:
-{comment['body']}
+{trigger}
 
 Vorgehen:
 {pr_hint}- Halte dich an CLAUDE.md bzw. AGENTS.md im Repository.

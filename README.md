@@ -4,7 +4,8 @@ Wiederverwendbarer KI-Coding-Agent für die Repos der Organisation **protronic**
 
 ## AI Coding Agent (`@claude` / `@mistral`)
 
-Ein Kommentar in einem Issue oder Pull Request startet einen Coding-Agenten:
+Ein Kommentar in einem Issue oder Pull Request – oder ein neues Issue, dessen Titel oder Text
+`@claude` bzw. `@mistral` enthält – startet einen Coding-Agenten:
 
 | Kommentar | Modell | Secret (Org) |
 |---|---|---|
