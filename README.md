@@ -34,7 +34,7 @@ Org-Repo `protronic/.github`, bietet GitHub die Vorlage unter **Actions → New 
         npm install --no-audit --no-fund
 ```
 
-Weitere Eingaben: `max-turns` (Standard 40), `mistral-model` (Standard
+Weitere Eingaben: `max-turns` (Claude, Standard 60), `max-turns-mistral` (Standard 80), `mistral-model` (Standard
 `mistral/devstral-latest`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
 
 Projektregeln (Build- und Testbefehle, Stil, Verbote) gehören in die `CLAUDE.md` des
