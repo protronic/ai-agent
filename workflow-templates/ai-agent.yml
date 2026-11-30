@@ -1,0 +1,31 @@
+name: AI Coding Agent
+
+# @claude …   -> Claude bearbeitet das Issue/den PR
+# @mistral …  -> Mistral bearbeitet das Issue/den PR
+# Nur Org-Mitglieder und Collaborators koennen ausloesen. Logik: protronic/ai-agent
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  agent:
+    if: >-
+      (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+    uses: protronic/ai-agent/.github/workflows/ai-agent.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    secrets: inherit
+    with:
+      # --- projektspezifisch anpassen ---
+      fetch-depth: 1            # 0, wenn der Build Git-Tags braucht (git describe)
+      node-version: ""          # z. B. "22"
+      dotnet-version: ""        # z. B. "8.0.x"
+      setup: |
+        # Vorbereitung vor dem Agenten, z. B.:
+        # npm install --no-audit --no-fund
+        # dotnet restore
+        true

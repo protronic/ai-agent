@@ -1,0 +1,111 @@
+"""Coding-Agent fuer Issue-/PR-Kommentare (aufgerufen von .github/workflows/ai-agent.yml).
+
+Liest das GitHub-Ereignis, baut daraus den Auftrag und laesst den Claude Agent SDK
+im ausgecheckten Repo arbeiten. Das Modell kommt aus der Umgebung:
+  - @claude   -> Claude ueber ANTHROPIC_API_KEY
+  - @mistral  -> Mistral Devstral ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
+Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
+Die Zusammenfassung landet in $RUNNER_TEMP/agent_result.md.
+"""
+
+import asyncio
+import json
+import os
+import sys
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    query,
+)
+
+
+def build_prompt(event: dict) -> str:
+    issue = event["issue"]
+    comment = event["comment"]
+    is_pr = bool(issue.get("pull_request"))
+    art = "Pull Request" if is_pr else "Issue"
+    base = event["repository"].get("default_branch", "main")
+    pr_hint = (
+        f"- Der Branch dieses Pull Requests ist ausgecheckt. Die bisherigen Aenderungen siehst du mit "
+        f"`git diff origin/{base}...HEAD`.\n"
+        if is_pr
+        else "- Ein neuer Branch fuer dieses Issue ist ausgecheckt.\n"
+    )
+    return f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
+Das Arbeitsverzeichnis ist der Checkout des Repositorys.
+
+Auftrag aus {art} #{issue['number']}: "{issue['title']}"
+
+Beschreibung des {art}s:
+{issue.get('body') or '(keine Beschreibung)'}
+
+Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:
+{comment['body']}
+
+Vorgehen:
+{pr_hint}- Halte dich an CLAUDE.md bzw. AGENTS.md im Repository.
+- Setze den Auftrag mit moeglichst kleinen, sauberen Aenderungen im Stil des Repos um.
+- Baue und teste mit den Befehlen aus CLAUDE.md und behebe Fehler, bis alles gruen ist,
+  soweit das in dieser Umgebung moeglich ist (keine Hardware, kein Flashen).
+- Ist der Auftrag unklar, aendere nichts und formuliere stattdessen deine Rueckfragen.
+- Committe und pushe NICHT selbst, das macht der Workflow. Aendere nichts unter .github/.
+- Gib keine Zugangsdaten oder Umgebungsvariablen aus.
+
+Antworte zum Schluss mit einer kurzen Zusammenfassung auf Deutsch (Markdown):
+was du geaendert hast, das Build-/Testergebnis und was ein Mensch noch pruefen muss.
+"""
+
+
+async def run() -> int:
+    event_path = os.environ.get("AGENT_EVENT_PATH") or os.environ["GITHUB_EVENT_PATH"]
+    with open(event_path, encoding="utf-8") as f:
+        event = json.load(f)
+
+    options = ClaudeAgentOptions(
+        allowed_tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
+        permission_mode="acceptEdits",
+        setting_sources=["project"],
+        max_turns=int(os.environ.get("MAX_TURNS", "40")),
+        model=os.environ.get("AGENT_MODEL") or None,
+        cwd=os.getcwd(),
+    )
+
+    last_text = ""
+    result = None
+    async for msg in query(prompt=build_prompt(event), options=options):
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock) and block.text.strip():
+                    last_text = block.text
+                    print(block.text, flush=True)
+                elif isinstance(block, ToolUseBlock):
+                    print(f"[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
+        elif isinstance(msg, ResultMessage):
+            result = msg
+
+    is_error = bool(result is None or result.is_error)
+    summary = (result.result if result and result.result else last_text) or "(keine Zusammenfassung)"
+    cost = getattr(result, "total_cost_usd", None) if result else None
+    turns = getattr(result, "num_turns", None) if result else None
+
+    footer = []
+    if turns is not None:
+        footer.append(f"{turns} Schritte")
+    # Kostenangabe nur fuer Claude; bei Mistral rechnet Claude Code mit Anthropic-Preisen (falsch).
+    if cost and not os.environ.get("ANTHROPIC_BASE_URL"):
+        footer.append(f"ca. {cost:.2f} $")
+    with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_result.md"), "w", encoding="utf-8") as f:
+        f.write(summary.strip() + "\n")
+        if footer:
+            f.write("\n<sub>" + " · ".join(footer) + "</sub>\n")
+
+    print(json.dumps({"is_error": is_error, "turns": turns, "cost": cost}), flush=True)
+    return 1 if is_error else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(run()))

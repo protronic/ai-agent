@@ -1,0 +1,6 @@
+{
+  "name": "AI Coding Agent (@claude / @mistral)",
+  "description": "Issues und Pull Requests per Kommentar von Claude (@claude) oder Mistral (@mistral) bearbeiten lassen.",
+  "iconName": "octicon copilot",
+  "categories": ["Automation"]
+}
