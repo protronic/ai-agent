@@ -37,9 +37,9 @@ on:
         type: number
         default: 80
       mistral-model:
-        description: "Mistral-Modell fuer @mistral"
+        description: "Modell fuer ai:mistral/@mistral (Mistral-API, z. B. mistral/zai-glm-5-3, mistral/mistral-large-4, mistral/devstral-latest)"
         type: string
-        default: "mistral/devstral-latest"
+        default: "mistral/zai-glm-5-3"
       agent-ref:
         description: "Ref von protronic/ai-agent, aus dem das Agent-Skript kommt"
         type: string
