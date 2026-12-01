@@ -334,6 +334,42 @@ jobs:
             echo "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
           } >> "$GITHUB_ENV"
 
+      # Bilder aus Beschreibung und ausloesendem Kommentar (Bildschirmfotos usw.) herunterladen.
+      # Die Links in Markdown (github.com/user-attachments/...) brauchen eine Anmeldung; die
+      # HTML-Darstellung der API enthaelt dagegen kurz gueltige, signierte Links. Die Dateien landen
+      # ausserhalb des Checkouts und werden nicht committet; der Agent sieht sie sich mit Read an.
+      - name: Bilder aus dem Auftrag holen
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+        run: |
+          dir="$RUNNER_TEMP/auftrag-bilder"; mkdir -p "$dir"
+          {
+            gh api -H "Accept: application/vnd.github.full+json" "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NR" --jq '.body_html // ""'
+            if [ -n "$COMMENT_ID" ]; then
+              gh api -H "Accept: application/vnd.github.full+json" "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" --jq '.body_html // ""'
+            fi
+          } > "$RUNNER_TEMP/auftrag.html"
+          i=0
+          while IFS= read -r url; do
+            url="${url//&amp;/&}"
+            i=$((i + 1)); [ "$i" -le 10 ] || { echo "::warning::Mehr als 10 Bilder, Rest ausgelassen"; break; }
+            tmp="$dir/bild-$i"
+            if ! curl -fsSL --max-time 60 --max-filesize 20000000 -o "$tmp" "$url"; then
+              echo "::warning::Bild $i konnte nicht geladen werden"; rm -f "$tmp"; continue
+            fi
+            case "$(file -b --mime-type "$tmp")" in
+              image/png) ext=png ;; image/jpeg) ext=jpg ;; image/gif) ext=gif ;; image/webp) ext=webp ;;
+              *) echo "::warning::Bild $i ist kein unterstuetztes Bildformat"; rm -f "$tmp"; continue ;;
+            esac
+            mv "$tmp" "$tmp.$ext"
+          done < <(grep -oE '<img [^>]*src="[^"]+"' "$RUNNER_TEMP/auftrag.html" | sed -E 's/.*src="([^"]+)".*/\1/' \
+                   | grep -E '^https://(private-user-images\.githubusercontent\.com|user-images\.githubusercontent\.com|github\.com/user-attachments)/' | awk '!seen[$0]++')
+          n=$(find "$dir" -type f | wc -l)
+          echo "Bilder geladen: $n"
+          if [ "$n" -gt 0 ]; then echo "AGENT_IMAGE_DIR=$dir" >> "$GITHUB_ENV"; fi
+
       - name: Agent ausfuehren
         id: agent
         continue-on-error: true

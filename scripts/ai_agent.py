@@ -5,6 +5,7 @@ Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung
   - AGENT_MODEL     Hauptagent (plant, verteilt, fuehrt zusammen), z. B. claude-fable-5-2
   - SUBAGENT_MODEL       Modell der parallelen "worker"-Subagenten (anspruchsvolle Teilaufgaben)
   - FAST_SUBAGENT_MODEL  optional: Modell der "worker-fast"-Subagenten (einfache Teilaufgaben)
+  - AGENT_IMAGE_DIR      optional: Ordner mit Bildern aus Beschreibung/Kommentar (setzt der Workflow)
   - SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe der Worker (z. B. max fuer DeepSeek);
                          leer = Standard der CLI
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
@@ -52,6 +53,17 @@ def build_prompt(event: dict) -> str:
                    "der Auftrag steht in Titel und Beschreibung oben.")
     else:
         trigger = f"Das Issue wurde von @{issue['user']['login']} eroeffnet; der Auftrag steht in Titel und Beschreibung oben."
+    images = ""
+    image_dir = os.environ.get("AGENT_IMAGE_DIR")
+    if image_dir and os.path.isdir(image_dir):
+        files = sorted(os.path.join(image_dir, f) for f in os.listdir(image_dir))
+        if files:
+            images = (
+                "\nBilder aus Beschreibung und Kommentar (Bildschirmfotos usw.), in der Reihenfolge ihres "
+                "Auftretens. Sieh sie dir mit dem Read-Tool an, bevor du loslegst; sie gehoeren zum Auftrag. "
+                "Kannst du Bilder nicht ansehen, sag das in der Zusammenfassung.\n"
+                + "".join(f"- {f}\n" for f in files)
+            )
     return f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
 Das Arbeitsverzeichnis ist der Checkout des Repositorys.
 
@@ -61,7 +73,7 @@ Beschreibung des {art}s:
 {issue.get('body') or '(keine Beschreibung)'}
 
 {trigger}
-
+{images}
 Vorgehen:
 {pr_hint}- Halte dich an CLAUDE.md bzw. AGENTS.md im Repository.
 - Setze den Auftrag mit moeglichst kleinen, sauberen Aenderungen im Stil des Repos um.
