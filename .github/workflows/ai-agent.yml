@@ -408,11 +408,14 @@ jobs:
           OUTCOME: ${{ steps.agent.outcome }}
         run: |
           R="$GITHUB_REPOSITORY"
-          args=(--remove-label "in progress" --remove-label "ai:done" --remove-label "ai:partial" --remove-label "ai:failed")
-          [ -n "$TRIGGER_LABEL" ] && args+=(--remove-label "$TRIGGER_LABEL")
           case "$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)" in
-            success) args+=(--add-label "ai:done") ;;
-            partial) args+=(--add-label "ai:partial") ;;
-            *) args+=(--add-label "ai:failed") ;;
+            success) result="ai:done" ;;
+            partial) result="ai:partial" ;;
+            *) result="ai:failed" ;;
           esac
+          # Zwei Aufrufe: gh fuehrt Entfernen und Hinzufuegen innerhalb EINES Aufrufs gleichzeitig aus.
+          # Steht dasselbe Label in beiden Listen, geht es je nach Reihenfolge wieder verloren.
+          args=(--remove-label "in progress" --remove-label "ai:done" --remove-label "ai:partial" --remove-label "ai:failed")
+          if [ -n "$TRIGGER_LABEL" ]; then args+=(--remove-label "$TRIGGER_LABEL"); fi
           gh issue edit "$ISSUE_NR" -R "$R" "${args[@]}" >/dev/null || true
+          gh issue edit "$ISSUE_NR" -R "$R" --add-label "$result" >/dev/null || echo "::warning::Label $result konnte nicht gesetzt werden"
