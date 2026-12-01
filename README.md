@@ -1,57 +1,87 @@
 # protronic/ai-agent
 
-Wiederverwendbarer KI-Coding-Agent für die Repos der Organisation **protronic**.
+Zentraler KI-Coding-Agent für die Repos der Organisation **protronic**. Workflow, Agent-Skript,
+Modelle, Limits und Labels stehen nur hier. Jedes Repo ruft den Workflow mit einer kurzen Datei
+auf, in der nur seine Auslöser und sein Setup stehen.
 
-## AI Coding Agent (Labels `ai:…` / Kommentare `@…`)
+## Benutzen
 
-Ein **Label** am Issue oder ein **Kommentar** in einem Issue/PR startet einen Coding-Agenten:
+Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request startet den Agenten:
 
 | Label / Kommentar | Hauptagent | `worker` | `worker-fast` | max. Schritte Hauptagent |
 |---|---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | DeepSeek V4.1 Flash 1017 | – | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | DeepSeek V4.1 Flash 1017 (Denkstufe `max`) | – | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | Claude Haiku 5.5 | 300 |
-| `ai:mistral` / `@mistral …` | GLM-5.3 | GLM-5.3 | DeepSeek V4.1 Flash 1017 | 600 |
-| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | Mistral Large 4 | DeepSeek V4.1 Flash 1017 | 600 |
+| `ai:mistral` / `@mistral …` | GLM-5.3 | GLM-5.3 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
+| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | Mistral Large 4 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
 
-Jeder Worker hat zusätzlich bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
-GLM-5.3, DeepSeek V4.1 Flash und Mistral Large 4 laufen über die Mistral-API (von Mistral gehostet).
+Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
+GLM-5.3, DeepSeek V4.1 Flash und Mistral Large 4 laufen über die Mistral-API.
 
-Der Hauptagent zerlegt größere Aufträge in unabhängige Teilaufgaben und startet dafür mehrere Subagenten
-gleichzeitig (Claude Agent SDK, `agents`): `worker` für die Umsetzung, `worker-fast` (wo vorhanden) für einfache
-oder mechanische Teile. Secrets (Org): `CLAUDE_API_KEY`, `MISTRAL_API_KEY`. Der Agent SDK kennt nur eine
-Basis-URL; deshalb ordnet ein LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft, die Modelle zu
-(Fable → Anthropic, Worker → Mistral). `ai:claude-opus` spricht direkt mit der Anthropic-API.
-
-- Labels setzen kann nur, wer mindestens Triage-Rechte hat; per Kommentar nur Org-Mitglieder und Collaborators.
+- Labels setzen kann, wer mindestens Triage-Rechte hat; per Kommentar starten nur Org-Mitglieder und Collaborators.
+- Ohne Label oder Kommentar: **Actions → AI Coding Agent → Run workflow** mit Issue-Nummer und Variante (braucht Schreibrechte).
 - Status am Issue: `in progress` während des Laufs, danach `ai:done`, `ai:partial` (Schrittlimit erreicht, Teilergebnis als Entwurfs-PR) oder `ai:failed`. Zum erneuten Starten das Label wieder setzen.
 - **Issue:** Branch `ai/issue-<nr>-<run>`, Pull Request, Zusammenfassung als Kommentar.
 - **Pull Request:** Commit auf den PR-Branch, Zusammenfassung als Kommentar.
 - Änderungen unter `.github/` werden nie mitcommittet.
-- PRs/Pushes mit dem `GITHUB_TOKEN` starten keine anderen Workflows. Für CI den PR
+- Pull Requests und Pushes mit dem `GITHUB_TOKEN` starten keine anderen Workflows. Für CI den PR
   einmal schließen und wieder öffnen.
 
-### In ein Repo einbauen
+## Einstellungen ändern
 
-`workflow-templates/ai-agent.yml` nach `.github/workflows/ai-agent.yml` des Repos kopieren
-und den Block `with:` anpassen. (Liegt der Ordner `workflow-templates/` zusätzlich im
-Org-Repo `protronic/.github`, bietet GitHub die Vorlage unter **Actions → New workflow** an.)
+Alles steht in diesem Repo und gilt nach dem Merge auf `main` beim nächsten Lauf in allen Repos:
 
-```yaml
-    with:
-      fetch-depth: 0            # z. B. wenn der Build `git describe --tags` braucht
-      node-version: "22"
-      dotnet-version: "8.0.x"
-      setup: |
-        npm install --no-audit --no-fund
-```
+| Was | Wo |
+|---|---|
+| Modelle, Schrittlimits | Standardwerte der Eingaben oben in `.github/workflows/ai-agent.yml` |
+| Variante → Modelle, Denkstufe der Worker | Schritt „Modell bestimmen“ |
+| Proxy-Zuordnung (LiteLLM) | Schritt „LiteLLM-Proxy starten“ |
+| Labels (Name, Farbe, Beschreibung) | `AI_LABELS` in `.github/workflows/ai-agent.yml` |
+| Auftragstext und Regeln für den Agenten, Worker | `scripts/ai_agent.py` |
+| Versionen (Agent SDK, LiteLLM) | Schritte „Agent SDK installieren“ und „LiteLLM-Proxy starten“ |
 
-Weitere Eingaben: `max-turns` (Claude-Varianten, Standard 300), `max-turns-mistral` (Standard 600), `max-turns-worker` (Standard 200), `claude-model` (Standard `claude-fable-5-2`), `claude-worker-model` (Standard `mistral/deepseek-v4-1-flash-1017`), `claude-opus-model`, `subagent-model` und `fast-subagent-model` (Worker von `ai:claude-opus`), `mistral-model` (Standard `mistral/zai-glm-5-3`), `fast-worker-model` (Standard `mistral/deepseek-v4-1-flash-1017`), `mistral-large-model` (Standard `mistral/mistral-large-4`), `agent-ref` (Ref dieses Repos für das Agent-Skript).
+Ein einzelnes Repo kann jede Eingabe in seiner Aufrufdatei unter `with:` überschreiben
+(z. B. `max-turns: 150`).
 
-Projektregeln (Build- und Testbefehle, Stil, Verbote) gehören in die `CLAUDE.md` des
-jeweiligen Repos; der Agent liest sie bei jedem Lauf.
+**Vor dem Merge testen:** Ein Fehler auf `main` trifft alle Repos gleichzeitig. Änderung auf einen
+Branch pushen und in einem Repo auf einem eigenen Branch eine temporäre Aufrufdatei mit
+`on: push`, `uses: protronic/ai-agent/.github/workflows/ai-agent.yml@<branch>` und
+`issue-number: "<Test-Issue>"` anlegen. Das Agent-Skript kommt immer aus demselben Commit wie der Workflow.
 
-### Dateien
+`main` in diesem Repo bestimmt, was in allen Repos mit `CLAUDE_API_KEY` und `MISTRAL_API_KEY`
+läuft. Schreibrechte hier entsprechend knapp halten und `main` schützen.
 
-- `.github/workflows/ai-agent.yml` – wiederverwendbarer Workflow (`workflow_call`)
+## Neues Repo anbinden
+
+1. `workflow-templates/ai-agent.yml` nach `.github/workflows/ai-agent.yml` des Repos kopieren und
+   den Block „Setup dieses Repos“ anpassen:
+
+   ```yaml
+       with:
+         issue-number: ${{ inputs.issue }}
+         variant: ${{ inputs.variant }}
+         fetch-depth: 0            # z. B. wenn der Build `git describe --tags` braucht
+         node-version: "22"
+         dotnet-version: "8.0.x"
+         setup: |
+           npm install --no-audit --no-fund
+   ```
+
+2. `CLAUDE.md` mit Projektbeschreibung, Build- und Testbefehlen und Regeln anlegen; der Agent liest sie bei jedem Lauf.
+3. Einmal **Actions → AI Coding Agent → Run workflow** ohne Issue-Nummer ausführen: Das legt die Labels an.
+
+Voraussetzungen: Die Org-Secrets `CLAUDE_API_KEY` und `MISTRAL_API_KEY` müssen für das Repo gelten
+(im Free-Plan nur öffentliche Repos; private Repos brauchen die Secrets am Repo selbst), und in der
+Organisation muss „Allow GitHub Actions to create and approve pull requests“ eingeschaltet sein.
+
+## Aufbau
+
+Der Hauptagent zerlegt größere Aufträge in unabhängige Teilaufgaben und startet dafür mehrere
+Subagenten gleichzeitig (Claude Agent SDK, `agents`): `worker` für die Umsetzung, `worker-fast`
+(wo vorhanden) für einfache oder mechanische Teile. Der Agent SDK kennt nur eine Basis-URL; deshalb
+ordnet ein LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft, die Modelle zu (Fable → Anthropic,
+Worker → Mistral). `ai:claude-opus` spricht direkt mit der Anthropic-API.
+
+- `.github/workflows/ai-agent.yml` – zentraler Workflow (`workflow_call`)
 - `scripts/ai_agent.py` – Agent-Skript (Claude Agent SDK)
-- `workflow-templates/` – Vorlage zum Kopieren bzw. für `protronic/.github`
+- `workflow-templates/ai-agent.yml` – Aufrufdatei zum Kopieren

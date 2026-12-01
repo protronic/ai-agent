@@ -1,7 +1,8 @@
-name: AI Coding Agent (wiederverwendbar)
+name: AI Coding Agent (zentral)
 
-# Zentraler Workflow fuer alle protronic-Repos. Einbinden per Snippet aus
-# workflow-templates/ai-agent.yml (oder "Actions -> New workflow -> AI Coding Agent").
+# Zentraler Workflow fuer alle protronic-Repos. Jedes Repo ruft ihn mit einer kurzen Datei auf
+# (Vorlage: workflow-templates/ai-agent.yml); dort stehen nur die Ausloeser und das Setup des Repos.
+# Modelle, Limits, Labels und der Ablauf stehen HIER und gelten beim naechsten Lauf in allen Repos.
 #   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; Teilaufgaben laufen
 #                                        parallel als "worker"-Subagenten auf DeepSeek V4.1 Flash 1017 (Mistral)
 #   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
@@ -10,11 +11,20 @@ name: AI Coding Agent (wiederverwendbar)
 # Schrittlimits (Standard): Hauptagent 300 (Claude) bzw. 600 (Mistral), jeder Worker 200. Job max. 300 min.
 # Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
 # der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
-# Labels: mind. Triage-Rechte; Kommentare: nur Org-Mitglieder/Collaborators.
+# Start: Label am Issue (mind. Triage-Rechte), Kommentar (nur Org-Mitglieder/Collaborators) oder
+# "Run workflow" mit Issue-Nummer (Schreibrechte). "Run workflow" ohne Nummer gleicht nur die Labels ab.
 # Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
 on:
   workflow_call:
     inputs:
+      issue-number:
+        description: "Manueller Start: Nummer des Issues oder Pull Requests (leer = Start ueber Label/Kommentar)"
+        type: string
+        default: ""
+      variant:
+        description: "Manueller Start: claude, claude-opus, mistral oder mistral-large (leer = claude)"
+        type: string
+        default: ""
       fetch-depth:
         description: "Tiefe des Checkouts (0 = volle Historie inkl. Tags)"
         type: number
@@ -75,19 +85,48 @@ on:
         description: "Modell fuer ai:mistral-large / @mistral-large (Mistral-API)"
         type: string
         default: "mistral/mistral-large-4"
-      agent-ref:
-        description: "Ref von protronic/ai-agent, aus dem das Agent-Skript kommt"
-        type: string
-        default: "main"
     secrets:
       CLAUDE_API_KEY:
         required: false
       MISTRAL_API_KEY:
         required: false
 
+env:
+  # Labels in jedem aufrufenden Repo: Name|Farbe|Beschreibung. Sie werden bei jedem Lauf abgeglichen.
+  AI_LABELS: |
+    ai:claude|7057FF|AI-Agent: Claude Fable 5.2 plant, DeepSeek-V4.1-Flash-Worker parallel
+    ai:claude-opus|5319E7|AI-Agent: Claude Opus 5.5 mit Sonnet-5.5-Workern
+    ai:mistral|FF7000|AI-Agent: GLM-5.3 (Mistral) bearbeitet dieses Issue
+    ai:mistral-large|D4500B|AI-Agent: Mistral Large 4 bearbeitet dieses Issue
+    in progress|FBCA04|AI-Agent arbeitet daran
+    ai:done|0E8A16|AI-Agent fertig
+    ai:partial|FBCA04|AI-Agent: Schrittlimit erreicht, Teilergebnis
+    ai:failed|D93F0B|AI-Agent mit Fehler
+
 jobs:
+  # Aufruf ohne Auftrag (z. B. "Run workflow" ohne Issue-Nummer): nur die Labels anlegen bzw. abgleichen.
+  # In einem neuen Repo einmal ausfuehren, damit die Labels zum Anklicken da sind.
+  labels:
+    if: github.event_name != 'issues' && github.event_name != 'issue_comment' && inputs.issue-number == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Labels abgleichen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while IFS='|' read -r name color desc; do
+            [ -n "$name" ] || continue
+            gh label create "$name" --color "$color" --description "$desc" --force -R "$GITHUB_REPOSITORY" >/dev/null \
+              || echo "::warning::Label '$name' konnte nicht angelegt werden"
+          done <<< "$AI_LABELS"
+          gh label list -R "$GITHUB_REPOSITORY" --limit 100 | grep -E "^(ai:|in progress)" || true
+
   run-agent:
     if: >-
+      inputs.issue-number != '' ||
       (github.event_name == 'issue_comment' &&
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
@@ -100,20 +139,30 @@ jobs:
       pull-requests: write
       issues: write
     concurrency:
-      group: ai-agent-${{ github.repository }}-${{ github.event.issue.number }}
+      group: ai-agent-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}
       cancel-in-progress: false
     env:
-      AUTHOR: ${{ github.event_name == 'issues' && github.event.sender.login || github.event.comment.user.login }}
-      TRIGGER_LABEL: ${{ github.event.label.name }}
-      ISSUE_NR: ${{ github.event.issue.number }}
+      ISSUE_NR: ${{ inputs.issue-number || github.event.issue.number }}
+      AUTHOR: ${{ inputs.issue-number != '' && github.actor || (github.event_name == 'issues' && github.event.sender.login || github.event.comment.user.login) }}
+      TRIGGER_LABEL: ${{ inputs.issue-number == '' && github.event.label.name || '' }}
     steps:
       - name: Modell bestimmen
         env:
+          MANUAL_ISSUE: ${{ inputs.issue-number }}
+          MANUAL_VARIANT: ${{ inputs.variant }}
           LABEL: ${{ github.event.label.name }}
           COMMENT: ${{ github.event.comment.body }}
         run: |
           v=""
-          case "$LABEL" in ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral-large) v=mistral-large;; ai:mistral) v=mistral;; esac
+          if [ -n "$MANUAL_ISSUE" ]; then
+            # manueller Start: Variante aus der Eingabe
+            case "${MANUAL_VARIANT:-claude}" in
+              claude|claude-opus|mistral|mistral-large) v="${MANUAL_VARIANT:-claude}" ;;
+              *) echo "::error::Unbekannte Variante '$MANUAL_VARIANT' (claude, claude-opus, mistral, mistral-large)"; exit 1 ;;
+            esac
+          else
+            case "$LABEL" in ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral-large) v=mistral-large;; ai:mistral) v=mistral;; esac
+          fi
           if [ -z "$v" ]; then
             if   grep -q '@claude-opus' <<<"$COMMENT"; then v=claude-opus
             elif grep -q '@mistral-large' <<<"$COMMENT"; then v=mistral-large
@@ -141,25 +190,54 @@ jobs:
           { echo "SUBAGENT_EFFORT=$we"; echo "FAST_SUBAGENT_EFFORT=$fe"; } >> "$GITHUB_ENV"
           echo "Variante: $v -> $n (max. $t Schritte, Worker je max. ${{ inputs.max-turns-worker }})"
 
+      # Titel und Art (Issue oder Pull Request) des Auftrags. Beim manuellen Start gibt es kein
+      # Issue-Ereignis; das Issue wird dann per API geladen und dem Agent-Skript als Ereignis uebergeben.
+      - name: Auftrag bestimmen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_ISSUE: ${{ inputs.issue-number }}
+          EVENT_IS_PR: ${{ github.event.issue.pull_request != null }}
+          EVENT_TITLE: ${{ github.event.issue.title }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -n "$MANUAL_ISSUE" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$MANUAL_ISSUE" > "$RUNNER_TEMP/issue.json"
+            jq -n --slurpfile i "$RUNNER_TEMP/issue.json" --arg b "$DEFAULT_BRANCH" --arg s "$GITHUB_ACTOR" \
+              '{issue: $i[0], repository: {default_branch: $b}, manual: true, sender: {login: $s}}' > "$RUNNER_TEMP/event.json"
+            echo "AGENT_EVENT_PATH=$RUNNER_TEMP/event.json" >> "$GITHUB_ENV"
+            is_pr=$(jq -r 'has("pull_request")' "$RUNNER_TEMP/issue.json")
+            title=$(jq -r '.title' "$RUNNER_TEMP/issue.json")
+          else
+            is_pr="$EVENT_IS_PR"; title="$EVENT_TITLE"
+          fi
+          { echo "IS_PR=$is_pr"; echo "ISSUE_TITLE<<__AI_AGENT_EOT__"; echo "$title"; echo "__AI_AGENT_EOT__"; } >> "$GITHUB_ENV"
+          echo "Auftrag: #$ISSUE_NR (Pull Request: $is_pr), gestartet von @$AUTHOR"
+
       - name: Auftrag bestaetigen
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT_ID: ${{ github.event.comment.id }}
         run: |
-          if [ -n "$COMMENT_ID" ]; then url="repos/${{ github.repository }}/issues/comments/$COMMENT_ID/reactions"; else url="repos/${{ github.repository }}/issues/$ISSUE_NR/reactions"; fi
+          if [ -n "$COMMENT_ID" ]; then url="repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID/reactions"; else url="repos/$GITHUB_REPOSITORY/issues/$ISSUE_NR/reactions"; fi
           gh api -X POST "$url" -f content=eyes >/dev/null
-          gh label create "in progress" --color FBCA04 --description "AI-Agent arbeitet daran" --force -R "${{ github.repository }}" >/dev/null
-          gh issue edit "$ISSUE_NR" -R "${{ github.repository }}" --add-label "in progress" >/dev/null
+          while IFS='|' read -r name color desc; do
+            [ -n "$name" ] || continue
+            gh label create "$name" --color "$color" --description "$desc" --force -R "$GITHUB_REPOSITORY" >/dev/null \
+              || echo "::warning::Label '$name' konnte nicht angelegt werden"
+          done <<< "$AI_LABELS"
+          gh issue edit "$ISSUE_NR" -R "$GITHUB_REPOSITORY" --add-label "in progress" >/dev/null
 
       - uses: actions/checkout@v6
         with:
           fetch-depth: ${{ inputs.fetch-depth }}
 
+      # Das Agent-Skript kommt aus demselben Commit wie dieser Workflow (job.workflow_*: die Datei,
+      # die diesen Job definiert), damit Workflow und Skript immer zusammenpassen.
       - name: Agent-Skript holen
         uses: actions/checkout@v6
         with:
-          repository: protronic/ai-agent
-          ref: ${{ inputs.agent-ref }}
+          repository: ${{ job.workflow_repository || 'protronic/ai-agent' }}
+          ref: ${{ job.workflow_sha || 'main' }}
           path: .ai-agent
           sparse-checkout: scripts
 
@@ -167,7 +245,6 @@ jobs:
         id: br
         env:
           GH_TOKEN: ${{ github.token }}
-          IS_PR: ${{ github.event.issue.pull_request != null }}
         run: |
           echo ".ai-agent/" >> .git/info/exclude
           git config user.name "github-actions[bot]"
@@ -286,13 +363,12 @@ jobs:
         env:
           OUTCOME: ${{ steps.agent.outcome }}
           GH_TOKEN: ${{ github.token }}
-          TITLE: ${{ github.event.issue.title }}
           BASE: ${{ github.event.repository.default_branch }}
           HEAD_BRANCH: ${{ steps.br.outputs.branch }}
         run: |
           DRAFT=""; [ "$OUTCOME" = "success" ] || DRAFT="--draft"
           { echo "Automatisch erstellt vom AI Coding Agent ($AGENT_NAME) zu #$ISSUE_NR."; echo; cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null; } > "$RUNNER_TEMP/pr_body.md"
-          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($AGENT_NAME): $TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
+          url=$(gh pr create --base "$BASE" --head "$HEAD_BRANCH" --title "Agent ($AGENT_NAME): $ISSUE_TITLE" --body-file "$RUNNER_TEMP/pr_body.md" $DRAFT)
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Ergebnis kommentieren
@@ -331,10 +407,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OUTCOME: ${{ steps.agent.outcome }}
         run: |
-          R="${{ github.repository }}"
-          gh label create "ai:done" --color 0E8A16 --description "AI-Agent fertig" --force -R "$R" >/dev/null
-          gh label create "ai:failed" --color D93F0B --description "AI-Agent mit Fehler" --force -R "$R" >/dev/null
-          gh label create "ai:partial" --color FBCA04 --description "AI-Agent: Schrittlimit erreicht, Teilergebnis" --force -R "$R" >/dev/null
+          R="$GITHUB_REPOSITORY"
           args=(--remove-label "in progress" --remove-label "ai:done" --remove-label "ai:partial" --remove-label "ai:failed")
           [ -n "$TRIGGER_LABEL" ] && args+=(--remove-label "$TRIGGER_LABEL")
           case "$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)" in

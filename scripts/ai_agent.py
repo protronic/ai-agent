@@ -1,6 +1,6 @@
 """Coding-Agent fuer Issues/PRs (aufgerufen von .github/workflows/ai-agent.yml).
 
-Liest das GitHub-Ereignis (Label am Issue oder Kommentar), baut daraus den Auftrag und laesst den
+Liest das GitHub-Ereignis (Label am Issue, Kommentar oder manueller Start), baut daraus den Auftrag und laesst den
 Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung:
   - AGENT_MODEL     Hauptagent (plant, verteilt, fuehrt zusammen), z. B. claude-fable-5-2
   - SUBAGENT_MODEL       Modell der parallelen "worker"-Subagenten (anspruchsvolle Teilaufgaben)
@@ -42,6 +42,10 @@ def build_prompt(event: dict) -> str:
     )
     if comment:
         trigger = f"Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:\n{comment['body']}"
+    elif event.get("manual"):
+        who = (event.get("sender") or {}).get("login", "?")
+        trigger = (f"@{who} hat dich fuer dieses {art} manuell gestartet (Run workflow); "
+                   "der Auftrag steht in Titel und Beschreibung oben.")
     elif event.get("label"):
         who = (event.get("sender") or {}).get("login", "?")
         trigger = (f"@{who} hat das Label \"{event['label']['name']}\" gesetzt und dich damit beauftragt; "
