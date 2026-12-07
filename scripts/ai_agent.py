@@ -9,6 +9,10 @@ Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung
   - AGENT_EFFORT, SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe von Hauptagent und
                          Workern (z. B. max fuer DeepSeek und GLM); leer = Standard der CLI
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
+  - AGENT_MODE           leer = Auftrag umsetzen; plan = nur planen (keine Dateien aendern, Plan als JSON
+                         nach $RUNNER_TEMP/ai_plan.json); sub = Teilaufgabe eines geplanten Issues
+                         (event.json enthaelt dann ai_parent mit dem uebergeordneten Issue)
+  - MAX_SUB_ISSUES       hoechstens so viele Teilaufgaben im Plan (Standard 12)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
 Ergebnis: $RUNNER_TEMP/agent_result.md (Zusammenfassung) und agent_status (success|partial|error).
 """
@@ -16,6 +20,7 @@ Ergebnis: $RUNNER_TEMP/agent_result.md (Zusammenfassung) und agent_status (succe
 import asyncio
 import json
 import os
+import re
 import sys
 
 from claude_agent_sdk import (
@@ -27,6 +32,60 @@ from claude_agent_sdk import (
     ToolUseBlock,
     query,
 )
+
+
+MODE = os.environ.get("AGENT_MODE", "")
+MAX_SUB_ISSUES = int(os.environ.get("MAX_SUB_ISSUES") or 12)
+PLAN_START = "<!-- ai-agent-plan:start"
+
+PLAN_RULES = f"""Vorgehen (PLANEN, nicht umsetzen):
+- Aendere KEINE Dateien und fuehre keine git-Befehle aus, die etwas veraendern. Lies das Repository
+  (CLAUDE.md bzw. AGENTS.md zuerst), soweit du es fuer einen belastbaren Plan brauchst. Fuer breite
+  Recherche darfst du Worker einsetzen.
+- Zerlege den Auftrag in hoechstens {MAX_SUB_ISSUES} Teilaufgaben in der Reihenfolge, in der sie umgesetzt
+  werden sollen. Jede Teilaufgabe wird ein eigenes Sub-Issue und spaeter von einem Agenten-Lauf umgesetzt,
+  der nur dieses Sub-Issue und das Haupt-Issue kennt. Alle Laeufe arbeiten nacheinander auf demselben
+  Branch; jede Teilaufgabe baut auf dem Stand der vorherigen auf und muss danach fuer sich baubar und
+  testbar sein.
+- Enthaelt das Issue schon Arbeitspakete, uebernimm sie (Nummern und Namen behalten). Erledigte Pakete
+  ([x]) laesst du weg. Sehr kleine, eng verwandte Pakete darfst du zusammenfassen, grosse aufteilen.
+- Schraenkt der ausloesende Kommentar den Umfang ein (z. B. "nur Phase 1"), plane nur diesen Teil.
+- Aufgaben, die ein Agent in diesem Repository nicht erledigen kann (Abnahme auf einem echten Server,
+  Einstellungen in Konten oder Konsolen, Entscheidungen, Arbeit in einem anderen Repository, Hardware),
+  nimmst du trotzdem auf, mit "agent": false. Die Kette wartet dort, bis ein Mensch sie erledigt hat.
+- Die Beschreibung jeder Teilaufgabe ist eigenstaendig: Ziel, betroffene Dateien oder Bereiche,
+  Vorgehen in Stichpunkten, Akzeptanzkriterien (wie man prueft, dass es fertig ist), Abhaengigkeiten.
+  Markdown, auf Deutsch, keine Zugangsdaten.
+
+Antworte zum Schluss mit einer kurzen Zusammenfassung des Plans auf Deutsch (Markdown, ohne die
+Beschreibungen zu wiederholen) und danach mit GENAU EINEM Codeblock ```json in diesem Format:
+{{"tasks": [{{"title": "1.1 Kurzer Titel", "body": "Beschreibung in Markdown", "agent": true}}]}}
+"""
+
+
+def strip_plan(body: str) -> str:
+    """Beschreibung ohne den Plan-Abschnitt, den der Workflow ans Haupt-Issue anhaengt."""
+    i = body.find(PLAN_START)
+    return body[:i].rstrip() if i >= 0 else body
+
+
+def sub_context(event: dict) -> str:
+    parent = event.get("ai_parent")
+    if not parent:
+        return ""
+    plan = ""
+    body = parent.get("body") or ""
+    i = body.find(PLAN_START)
+    if i >= 0:
+        plan = "\n".join(l for l in body[i:].splitlines() if l.lstrip().startswith("- ["))
+    return f"""
+Dieses Issue ist eine Teilaufgabe von #{parent['number']}: "{parent['title']}".
+Beschreibung des Haupt-Issues (Gesamtauftrag, nur zur Einordnung):
+{strip_plan(body) or '(keine Beschreibung)'}
+
+Teilaufgaben des Plans ([x] = erledigt):
+{plan or '(nicht gefunden)'}
+"""
 
 
 def build_prompt(event: dict) -> str:
@@ -41,8 +100,16 @@ def build_prompt(event: dict) -> str:
         if is_pr
         else "- Ein neuer Branch fuer dieses Issue ist ausgecheckt.\n"
     )
+    if MODE == "sub":
+        parent = event["ai_parent"]["number"]
+        pr_hint = (f"- Ausgecheckt ist der gemeinsame Branch `ai/issue-{parent}` mit den Ergebnissen der bereits "
+                   f"erledigten Teilaufgaben (`git log origin/{base}..HEAD`). Setze NUR diese Teilaufgabe um und "
+                   "nimm spaetere nicht vorweg; sie folgen in eigenen Laeufen.\n")
     if comment:
         trigger = f"Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:\n{comment['body']}"
+    elif MODE == "sub" and event.get("manual"):
+        trigger = (f"Die Kette von #{event['ai_parent']['number']} hat dich fuer diese Teilaufgabe gestartet; "
+                   "der Auftrag steht in Titel und Beschreibung oben.")
     elif event.get("manual"):
         who = (event.get("sender") or {}).get("login", "?")
         trigger = (f"@{who} hat dich fuer dieses {art} manuell gestartet (Run workflow); "
@@ -64,16 +131,19 @@ def build_prompt(event: dict) -> str:
                 "Kannst du Bilder nicht ansehen, sag das in der Zusammenfassung.\n"
                 + "".join(f"- {f}\n" for f in files)
             )
-    return f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
+    head = f"""Du arbeitest als Coding-Agent im Repository {os.environ.get('GITHUB_REPOSITORY', '')}.
 Das Arbeitsverzeichnis ist der Checkout des Repositorys.
 
 Auftrag aus {art} #{issue['number']}: "{issue['title']}"
 
 Beschreibung des {art}s:
-{issue.get('body') or '(keine Beschreibung)'}
-
+{strip_plan(issue.get('body') or '') or '(keine Beschreibung)'}
+{sub_context(event)}
 {trigger}
-{images}
+{images}"""
+    if MODE == "plan":
+        return head + "\nDeine Aufgabe ist es, diesen Auftrag zu PLANEN.\n\n" + PLAN_RULES
+    return head + f"""
 Vorgehen:
 {pr_hint}- Halte dich an CLAUDE.md bzw. AGENTS.md im Repository.
 - Setze den Auftrag mit moeglichst kleinen, sauberen Aenderungen im Stil des Repos um.
@@ -104,6 +174,9 @@ async def run() -> int:
     with open(event_path, encoding="utf-8") as f:
         event = json.load(f)
 
+    # Beim Planen nur lesen: ohne Edit und Write, und nichts wird automatisch erlaubt.
+    planning = MODE == "plan"
+    TOOLS = ["Read", "Glob", "Grep", "Bash"] if planning else ["Read", "Edit", "Write", "Glob", "Grep", "Bash"]
     worker = AgentDefinition(
         description=(
             "Setzt eine klar abgegrenzte Teilaufgabe eigenstaendig um (Code lesen/schreiben/aendern, bauen, "
@@ -118,7 +191,7 @@ async def run() -> int:
             "Melde am Ende kurz auf Deutsch zurueck: was du geaendert hast (Dateien), Build-/Testergebnis, "
             "offene Punkte."
         ),
-        tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash"],
+        tools=TOOLS,
         model=os.environ.get("SUBAGENT_MODEL") or "inherit",
         maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "200")),
         effort=os.environ.get("SUBAGENT_EFFORT") or None,
@@ -140,9 +213,10 @@ async def run() -> int:
         )
     options = ClaudeAgentOptions(
         # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
-        allowed_tools=["Read", "Edit", "Write", "Glob", "Grep", "Bash", "Agent", "Task"],
+        allowed_tools=TOOLS + ["Agent", "Task"],
+        disallowed_tools=["Edit", "Write", "NotebookEdit"] if planning else [],
         agents=agents,
-        permission_mode="acceptEdits",
+        permission_mode="default" if planning else "acceptEdits",
         setting_sources=["project"],
         max_turns=int(os.environ.get("MAX_TURNS", "40")),
         model=os.environ.get("AGENT_MODEL") or None,
@@ -195,6 +269,11 @@ async def run() -> int:
     turns = getattr(result, "num_turns", None) if result else None
 
     status = "success" if not is_error else ("partial" if error and "maximum number of turns" in error else "error")
+    if planning and status == "success":
+        summary, problem = save_plan(summary)
+        if problem:
+            status = "error"
+            summary = f"**Kein gueltiger Plan:** {problem}\n\n" + summary
     with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_status"), "w", encoding="utf-8") as f:
         f.write(status)
 
@@ -220,6 +299,33 @@ async def run() -> int:
     print(json.dumps({"status": status, "turns": turns, "cost": cost, "subagents": subagents,
                       "models": sorted(models)}), flush=True)
     return 1 if is_error else 0
+
+
+def save_plan(text: str) -> tuple[str, str]:
+    """Plan aus dem letzten ```json-Block nach $RUNNER_TEMP/ai_plan.json. Liefert (Text ohne JSON, Fehler)."""
+    # raw_decode statt Regex: Beschreibungen duerfen selbst ```-Codebloecke enthalten.
+    starts = list(re.finditer(r"```json[ \t]*\n", text))
+    if not starts:
+        return text, "Die Antwort enthaelt keinen ```json-Block."
+    m = starts[-1]
+    try:
+        data, end = json.JSONDecoder().raw_decode(text, m.end())
+        close = re.match(r"\s*```", text[end:])
+        rest = (text[:m.start()] + text[end + (close.end() if close else 0):]).strip()
+        tasks = data["tasks"]
+        tasks = [{"title": str(t["title"]).strip()[:200], "body": str(t.get("body") or "").strip(),
+                  "agent": t.get("agent", True) is not False} for t in tasks]
+    except (ValueError, KeyError, TypeError) as exc:
+        return text, f"JSON nicht lesbar ({exc})."
+    tasks = [t for t in tasks if t["title"]]
+    if not tasks:
+        return rest, "Der Plan enthaelt keine Teilaufgaben."
+    if len(tasks) > MAX_SUB_ISSUES:
+        rest += f"\n\n_Hinweis: {len(tasks) - MAX_SUB_ISSUES} weitere Teilaufgaben ueber der Grenze von {MAX_SUB_ISSUES} wurden weggelassen._"
+        tasks = tasks[:MAX_SUB_ISSUES]
+    with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "ai_plan.json"), "w", encoding="utf-8") as f:
+        json.dump({"tasks": tasks}, f, ensure_ascii=False)
+    return rest or "(keine Zusammenfassung)", ""
 
 
 if __name__ == "__main__":

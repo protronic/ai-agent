@@ -5,6 +5,7 @@ name: AI Coding Agent
 # Start: Label ai:claude, ai:claude-opus, ai:mistral, ai:mistral-glm oder ai:mistral-ds am Issue,
 #        Kommentar mit @claude, @claude-opus, @mistral, @mistral-glm oder @mistral-ds im Issue oder Pull Request,
 #        oder "Run workflow" mit Issue-Nummer (ohne Nummer: nur die Labels anlegen bzw. abgleichen).
+# Grosse Auftraege: ai:plan (oder "@claude /plan") legt Sub-Issues an, ai:run arbeitet sie nacheinander ab.
 on:
   issue_comment:
     types: [created]
@@ -29,6 +30,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      actions: write          # ai:run: startet die naechste Teilaufgabe ("Run workflow")
     with:
       issue-number: ${{ inputs.issue }}
       variant: ${{ inputs.variant }}

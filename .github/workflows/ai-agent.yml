@@ -18,6 +18,10 @@ name: AI Coding Agent (zentral)
 # Start: Label am Issue (mind. Triage-Rechte), Kommentar (nur Org-Mitglieder/Collaborators) oder
 # "Run workflow" mit Issue-Nummer (Schreibrechte). "Run workflow" ohne Nummer gleicht nur die Labels ab.
 # Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
+# Grosse Auftraege: ai:plan (oder "@<agent> /plan ...") legt einen Plan als Sub-Issues und den Branch
+# ai/issue-<nr> an; ai:run am Haupt-Issue arbeitet die Sub-Issues nacheinander auf diesem Branch ab
+# (Job "chain", scripts/github_plan.py) und legt am Ende einen Pull Request an. Sub-Issues mit ai:manual
+# erledigen Menschen. Die Aufrufdatei braucht dafuer "actions: write" (naechste Teilaufgabe starten).
 on:
   workflow_call:
     inputs:
@@ -53,6 +57,10 @@ on:
         description: "Maximale Schritte des Hauptagenten (Mistral-Varianten)"
         type: number
         default: 600
+      max-sub-issues:
+        description: "Hoechstens so viele Teilaufgaben legt ein Plan an (ai:plan)"
+        type: number
+        default: 12
       max-turns-worker:
         description: "Maximale Schritte je Worker-Subagent"
         type: number
@@ -111,6 +119,9 @@ env:
     ai:mistral|FF7000|AI-Agent: Mistral Large 4 (Hauptagent und Worker, worker-fast mit weniger Denken)
     ai:mistral-glm|D4500B|AI-Agent: GLM-5.4 (Mistral), DeepSeek V4.1 Flash (1017) fuer Einfaches
     ai:mistral-ds|B60205|AI-Agent: DeepSeek V4.1 Flash (1017, Mistral)
+    ai:plan|1D76DB|AI-Agent: plant das Issue und legt Teilaufgaben als Sub-Issues an
+    ai:run|0052CC|AI-Agent: arbeitet die Sub-Issues dieses Issues nacheinander ab
+    ai:manual|C5DEF5|Teilaufgabe fuer Menschen; der Agent wartet, bis sie geschlossen ist
     in progress|FBCA04|AI-Agent arbeitet daran
     ai:done|0E8A16|AI-Agent fertig
     ai:partial|FBCA04|AI-Agent: Schrittlimit erreicht, Teilergebnis
@@ -144,7 +155,7 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-glm", "ai:mistral-ds", "ai:mistral-large"]'), github.event.label.name))
+        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-glm", "ai:mistral-ds", "ai:mistral-large", "ai:plan"]'), github.event.label.name))
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
@@ -154,6 +165,13 @@ jobs:
     concurrency:
       group: ai-agent-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}
       cancel-in-progress: false
+    outputs:
+      mode: ${{ steps.result.outputs.mode }}
+      status: ${{ steps.result.outputs.status }}
+      parent: ${{ steps.result.outputs.parent }}
+      continue: ${{ steps.result.outputs.continue }}
+      variant: ${{ steps.result.outputs.variant }}
+      plan: ${{ steps.result.outputs.plan }}
     env:
       ISSUE_NR: ${{ inputs.issue-number || github.event.issue.number }}
       AUTHOR: ${{ inputs.issue-number != '' && github.actor || (github.event_name == 'issues' && github.event.sender.login || github.event.comment.user.login) }}
@@ -228,12 +246,17 @@ jobs:
           MANUAL_ISSUE: ${{ inputs.issue-number }}
           EVENT_IS_PR: ${{ github.event.issue.pull_request != null }}
           EVENT_TITLE: ${{ github.event.issue.title }}
+          EVENT_BODY: ${{ github.event.issue.body }}
+          LABEL: ${{ github.event.label.name }}
+          COMMENT: ${{ github.event.comment.body }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          src="$GITHUB_EVENT_PATH"
           if [ -n "$MANUAL_ISSUE" ]; then
+            src="$RUNNER_TEMP/event.json"
             gh api "repos/$GITHUB_REPOSITORY/issues/$MANUAL_ISSUE" > "$RUNNER_TEMP/issue.json"
             jq -n --slurpfile i "$RUNNER_TEMP/issue.json" --arg b "$DEFAULT_BRANCH" --arg s "$GITHUB_ACTOR" \
-              '{issue: $i[0], repository: {default_branch: $b}, manual: true, sender: {login: $s}}' > "$RUNNER_TEMP/event.json"
+              '{issue: $i[0], repository: {default_branch: $b}, manual: true, sender: {login: $s}}' > "$src"
             echo "AGENT_EVENT_PATH=$RUNNER_TEMP/event.json" >> "$GITHUB_ENV"
             is_pr=$(jq -r 'has("pull_request")' "$RUNNER_TEMP/issue.json")
             title=$(jq -r '.title' "$RUNNER_TEMP/issue.json")
@@ -241,7 +264,24 @@ jobs:
             is_pr="$EVENT_IS_PR"; title="$EVENT_TITLE"
           fi
           { echo "IS_PR=$is_pr"; echo "ISSUE_TITLE<<__AI_AGENT_EOT__"; echo "$title"; echo "__AI_AGENT_EOT__"; } >> "$GITHUB_ENV"
-          echo "Auftrag: #$ISSUE_NR (Pull Request: $is_pr), gestartet von @$AUTHOR"
+          # Art des Laufs: sub = Teilaufgabe eines Plans (Kennung in der Beschreibung), plan = nur planen,
+          # sonst normal. Teilaufgaben planen nicht erneut.
+          if [ -n "$MANUAL_ISSUE" ]; then body=$(jq -r '.body // ""' "$RUNNER_TEMP/issue.json"); else body="$EVENT_BODY"; fi
+          parent=$(grep -oE '<!-- ai-agent: parent=[0-9]+ -->' <<<"$body" | grep -oE '[0-9]+' | head -n 1 || true)
+          mode=""; continue_chain=false
+          if [ -n "$parent" ]; then
+            mode=sub
+            # Nur Laeufe, die die Kette selbst gestartet hat, schieben sie weiter.
+            if [ -n "$MANUAL_ISSUE" ]; then continue_chain=true; fi
+            gh api "repos/$GITHUB_REPOSITORY/issues/$parent" > "$RUNNER_TEMP/parent.json"
+            jq --slurpfile p "$RUNNER_TEMP/parent.json" '. + {ai_parent: $p[0]}' "$src" > "$RUNNER_TEMP/event-sub.json"
+            echo "AGENT_EVENT_PATH=$RUNNER_TEMP/event-sub.json" >> "$GITHUB_ENV"
+          elif [ "$LABEL" = ai:plan ] || grep -qE '(^|[[:space:]])/plan([[:space:]]|$)' <<<"$COMMENT"; then
+            if [ "$is_pr" = true ]; then echo "::error::Planen geht nur fuer Issues, nicht fuer Pull Requests"; exit 1; fi
+            mode=plan
+          fi
+          { echo "AGENT_MODE=$mode"; echo "PARENT=$parent"; echo "CONTINUE_CHAIN=$continue_chain"; } >> "$GITHUB_ENV"
+          echo "Auftrag: #$ISSUE_NR (Pull Request: $is_pr, Art: ${mode:-normal}${parent:+, Teil von #$parent}), gestartet von @$AUTHOR"
 
       - name: Auftrag bestaetigen
         env:
@@ -279,7 +319,15 @@ jobs:
           echo ".ai-agent/" >> .git/info/exclude
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "$IS_PR" = "true" ]; then
+          if [ "$AGENT_MODE" = sub ]; then
+            # Teilaufgabe: gemeinsamer Branch des Haupt-Issues, auf den alle Teilaufgaben pushen.
+            b="ai/issue-$PARENT"
+            git fetch origin "+refs/heads/$b:refs/remotes/origin/$b"
+            git checkout -B "$b" "origin/$b"
+            echo "mode=sub" >> "$GITHUB_OUTPUT"
+          elif [ "$AGENT_MODE" = plan ]; then
+            echo "mode=plan" >> "$GITHUB_OUTPUT"   # nur lesen, kein eigener Branch
+          elif [ "$IS_PR" = "true" ]; then
             gh pr checkout "$ISSUE_NR"
             echo "mode=pr" >> "$GITHUB_OUTPUT"
           else
@@ -405,11 +453,12 @@ jobs:
         continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ env.BACKEND == 'claude' && secrets.CLAUDE_API_KEY || env.LITELLM_KEY }}
+          MAX_SUB_ISSUES: ${{ inputs.max-sub-issues }}
         run: python .ai-agent/scripts/ai_agent.py
 
       - name: Aenderungen committen und pushen
         id: push
-        if: always()
+        if: always() && steps.br.outputs.mode != 'plan'
         env:
           BASE: ${{ steps.br.outputs.base }}
         run: |
@@ -421,7 +470,15 @@ jobs:
           if git diff --cached --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
           git commit -q -m "Fix: Agent-Aenderungen zu #$ISSUE_NR ($AGENT_NAME)" \
             -m "Ausgeloest von @$AUTHOR in #$ISSUE_NR." -m "Co-Authored-By: $AGENT_NAME <$AGENT_MAIL>"
-          if git push -u origin HEAD; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=push_failed" >> "$GITHUB_OUTPUT"; fi
+          # Hat inzwischen jemand anderes auf den Branch gepusht (z. B. auf den gemeinsamen Branch einer
+          # Teilaufgabe), einmal auf den neuen Stand setzen und erneut versuchen.
+          b="$(git branch --show-current)"
+          if git push -u origin HEAD || { git pull -q --rebase origin "$b" && git push -u origin HEAD; }; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            git rebase --abort 2>/dev/null || true
+            echo "changed=push_failed" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Pull Request anlegen
         id: pr
@@ -457,9 +514,10 @@ jobs:
             echo
             cat "$RUNNER_TEMP/agent_result.md" 2>/dev/null || echo "(keine Zusammenfassung)"
             echo
-            case "$CHANGED" in
-              true) if [ -n "$PR_URL" ]; then echo "Pull Request: $PR_URL"; else echo "Aenderungen auf \`$BRANCH\` gepusht."; fi ;;
-              push_failed) echo "Die Aenderungen konnten nicht gepusht werden (z. B. PR aus einem Fork)." ;;
+            case "$AGENT_MODE:$CHANGED" in
+              plan:*) echo "Die Teilaufgaben legt der naechste Schritt als Sub-Issues an." ;;
+              *:true) if [ -n "$PR_URL" ]; then echo "Pull Request: $PR_URL"; else echo "Aenderungen auf \`$BRANCH\` gepusht."; fi ;;
+              *:push_failed) echo "Die Aenderungen konnten nicht gepusht werden (z. B. PR aus einem Fork)." ;;
               *) echo "Keine Code-Aenderungen." ;;
             esac
             echo
@@ -485,3 +543,58 @@ jobs:
           if [ -n "$TRIGGER_LABEL" ]; then args+=(--remove-label "$TRIGGER_LABEL"); fi
           gh issue edit "$ISSUE_NR" -R "$R" "${args[@]}" >/dev/null || true
           gh issue edit "$ISSUE_NR" -R "$R" --add-label "$result" >/dev/null || echo "::warning::Label $result konnte nicht gesetzt werden"
+
+      # Fuer den Job "chain": Art des Laufs, Ergebnis und (beim Planen) der Plan des Agenten.
+      - name: Ergebnis fuer die Kette
+        id: result
+        if: always()
+        run: |
+          {
+            echo "mode=$AGENT_MODE"; echo "parent=$PARENT"; echo "continue=$CONTINUE_CHAIN"; echo "variant=$VARIANT"
+            echo "status=$(cat "$RUNNER_TEMP/agent_status" 2>/dev/null || echo error)"
+            if [ "$AGENT_MODE" = plan ] && [ -s "$RUNNER_TEMP/ai_plan.json" ]; then
+              echo "plan=$(base64 -w0 "$RUNNER_TEMP/ai_plan.json")"
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+  # Geplante Issues: Sub-Issues anlegen (nach ai:plan), die Kette starten (ai:run) und nach jeder
+  # Teilaufgabe die naechste starten bzw. am Ende den Pull Request anlegen.
+  chain:
+    needs: run-agent
+    if: >-
+      always() && (
+        (github.event_name == 'issues' && github.event.label.name == 'ai:run') ||
+        (needs.run-agent.outputs.mode == 'plan' && needs.run-agent.outputs.status == 'success') ||
+        (needs.run-agent.outputs.mode == 'sub' && needs.run-agent.outputs.continue == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Absichtlich ohne "permissions:": Der Job erbt die Rechte der Aufrufdatei. Zum Starten der naechsten
+    # Teilaufgabe braucht er "actions: write". Wuerde er es hier anfordern, scheiterten alle Repos, deren
+    # Aufrufdatei es (noch) nicht freigibt, schon beim Start - auch ohne Plan.
+    steps:
+      - name: Agent-Skript holen
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository || 'protronic/ai-agent' }}
+          ref: ${{ job.workflow_sha || 'main' }}
+          path: .ai-agent
+          sparse-checkout: scripts
+
+      - name: Teilaufgaben
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NR: ${{ inputs.issue-number || github.event.issue.number }}
+          CHAIN_MODE: ${{ needs.run-agent.outputs.mode || 'run' }}
+          STATUS: ${{ needs.run-agent.outputs.status }}
+          PARENT: ${{ needs.run-agent.outputs.parent }}
+          CONTINUE: ${{ needs.run-agent.outputs.continue }}
+          VARIANT: ${{ needs.run-agent.outputs.variant }}
+          PLAN_B64: ${{ needs.run-agent.outputs.plan }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          if [ "$CHAIN_MODE" = plan ]; then
+            export PLAN_FILE="$RUNNER_TEMP/ai_plan.json"
+            base64 -d <<<"$PLAN_B64" > "$PLAN_FILE"
+          fi
+          python3 .ai-agent/scripts/github_plan.py
