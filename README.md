@@ -10,13 +10,21 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request s
 
 | Label / Kommentar | Hauptagent | `worker` | `worker-fast` | max. Schritte Hauptagent |
 |---|---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | DeepSeek V4.1 Flash 1017 (Denkstufe `max`) | – | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | Claude Haiku 5.5 | 300 |
-| `ai:mistral` / `@mistral …` | GLM-5.3 | GLM-5.3 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
-| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | Mistral Large 4 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
+| `ai:mistral` / `@mistral …` | Mistral Large 4 (`high`) | Mistral Large 4 (`high`) | Mistral Large 4 (`low`) | 600 |
+| `ai:mistral-glm` / `@mistral-glm …` | GLM-5.4 (`max`) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 600 |
+| `ai:mistral-ds` / `@mistral-ds …` | DeepSeek V4.1 Flash (1017, `max`) | DeepSeek V4.1 Flash (1017, `max`) | – | 600 |
+
+In Klammern steht die Denkstufe (`reasoning_effort`), bei DeepSeek davor die Modellversion
+(`deepseek-v4-1-flash-1017`). Die Mistral-Modelle denken auf ihrer höchsten Stufe; bei Mistral Large 4
+ist das `high`, `xhigh` und `max` lehnt die Mistral-API dort ab. Die Claude-Modelle nutzen die
+Standardstufe von Claude Code. `ai:mistral-ds` hat keinen `worker-fast`, er wäre gleich dem `worker`.
+Das frühere `ai:mistral-large` / `@mistral-large` startet weiterhin `ai:mistral` (Mistral Large 4),
+das Label wird aber nicht mehr angelegt.
 
 Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
-GLM-5.3, DeepSeek V4.1 Flash und Mistral Large 4 laufen über die Mistral-API.
+GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
 
 - Labels setzen kann, wer mindestens Triage-Rechte hat; per Kommentar starten nur Org-Mitglieder und Collaborators.
 - Ohne Label oder Kommentar: **Actions → AI Coding Agent → Run workflow** mit Issue-Nummer und Variante (braucht Schreibrechte).
@@ -34,7 +42,7 @@ Alles steht in diesem Repo und gilt nach dem Merge auf `main` beim nächsten Lau
 | Was | Wo |
 |---|---|
 | Modelle, Schrittlimits | Standardwerte der Eingaben oben in `.github/workflows/ai-agent.yml` |
-| Variante → Modelle, Denkstufe der Worker | Schritt „Modell bestimmen“ |
+| Variante → Modelle, Denkstufen je Modell | Schritt „Modell bestimmen“ |
 | Proxy-Zuordnung (LiteLLM) | Schritt „LiteLLM-Proxy starten“ |
 | Labels (Name, Farbe, Beschreibung) | `AI_LABELS` in `.github/workflows/ai-agent.yml` |
 | Auftragstext und Regeln für den Agenten, Worker | `scripts/ai_agent.py` |

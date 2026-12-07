@@ -6,8 +6,8 @@ Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung
   - SUBAGENT_MODEL       Modell der parallelen "worker"-Subagenten (anspruchsvolle Teilaufgaben)
   - FAST_SUBAGENT_MODEL  optional: Modell der "worker-fast"-Subagenten (einfache Teilaufgaben)
   - AGENT_IMAGE_DIR      optional: Ordner mit Bildern aus Beschreibung/Kommentar (setzt der Workflow)
-  - SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe der Worker (z. B. max fuer DeepSeek);
-                         leer = Standard der CLI
+  - AGENT_EFFORT, SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe von Hauptagent und
+                         Workern (z. B. max fuer DeepSeek und GLM); leer = Standard der CLI
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
 Committen, Pushen und Kommentieren uebernimmt der Workflow, nicht der Agent.
 Ergebnis: $RUNNER_TEMP/agent_result.md (Zusammenfassung) und agent_status (success|partial|error).
@@ -146,6 +146,7 @@ async def run() -> int:
         setting_sources=["project"],
         max_turns=int(os.environ.get("MAX_TURNS", "40")),
         model=os.environ.get("AGENT_MODEL") or None,
+        effort=os.environ.get("AGENT_EFFORT") or None,
         cwd=os.getcwd(),
     )
 
