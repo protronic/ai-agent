@@ -10,13 +10,21 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request s
 
 | Label / Kommentar | Hauptagent | `worker` | `worker-fast` | max. Schritte Hauptagent |
 |---|---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | DeepSeek V4.1 Flash 1017 (Denkstufe `max`) | – | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | Claude Haiku 5.5 | 300 |
-| `ai:mistral` / `@mistral …` | GLM-5.3 | GLM-5.3 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
-| `ai:mistral-large` / `@mistral-large …` | Mistral Large 4 | Mistral Large 4 | DeepSeek V4.1 Flash 1017 (`max`) | 600 |
+| `ai:mistral` / `@mistral …` | Mistral Large 4 (`high`) | Mistral Large 4 (`high`) | Mistral Large 4 (`low`) | 600 |
+| `ai:mistral-glm` / `@mistral-glm …` | GLM-5.4 (`max`) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 600 |
+| `ai:mistral-ds` / `@mistral-ds …` | DeepSeek V4.1 Flash (1017, `max`) | DeepSeek V4.1 Flash (1017, `max`) | – | 600 |
+
+In Klammern steht die Denkstufe (`reasoning_effort`), bei DeepSeek davor die Modellversion
+(`deepseek-v4-1-flash-1017`). Die Mistral-Modelle denken auf ihrer höchsten Stufe; bei Mistral Large 4
+ist das `high`, `xhigh` und `max` lehnt die Mistral-API dort ab. Die Claude-Modelle nutzen die
+Standardstufe von Claude Code. `ai:mistral-ds` hat keinen `worker-fast`, er wäre gleich dem `worker`.
+Das frühere `ai:mistral-large` / `@mistral-large` startet weiterhin `ai:mistral` (Mistral Large 4),
+das Label wird aber nicht mehr angelegt.
 
 Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
-GLM-5.3, DeepSeek V4.1 Flash und Mistral Large 4 laufen über die Mistral-API.
+GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
 
 - Labels setzen kann, wer mindestens Triage-Rechte hat; per Kommentar starten nur Org-Mitglieder und Collaborators.
 - Ohne Label oder Kommentar: **Actions → AI Coding Agent → Run workflow** mit Issue-Nummer und Variante (braucht Schreibrechte).
@@ -27,6 +35,28 @@ GLM-5.3, DeepSeek V4.1 Flash und Mistral Large 4 laufen über die Mistral-API.
 - Pull Requests und Pushes mit dem `GITHUB_TOKEN` starten keine anderen Workflows. Für CI den PR
   einmal schließen und wieder öffnen.
 
+### Große Aufträge: planen und Teilaufgaben abarbeiten
+
+1. **Planen:** Label `ai:plan` am Issue (plant mit `ai:claude`) oder Kommentar `@<agent> /plan …`, z. B.
+   `@claude-opus /plan nur Phase 1`. Der Agent ändert nichts, sondern zerlegt den Auftrag in höchstens 12
+   Teilaufgaben (`max-sub-issues`). Vorhandene Arbeitspakete im Issue übernimmt er, erledigte (`[x]`)
+   lässt er weg. Daraus werden **Sub-Issues** des Haupt-Issues, dazu der Branch `ai/issue-<nr>` und eine
+   Checkliste „Umsetzungsplan“ in der Beschreibung. Teilaufgaben, die kein Agent erledigen kann (Abnahme
+   auf dem Server, Kontoeinstellungen, anderes Repository), bekommen das Label `ai:manual`.
+2. **Prüfen:** Sub-Issues lesen und bei Bedarf ändern, schließen oder ergänzen (neue Teilaufgaben als
+   `- [ ] #<nr>` in die Checkliste schreiben und `<!-- ai-agent: parent=<haupt-nr> -->` in ihre Beschreibung).
+3. **Abarbeiten:** Label `ai:run` am Haupt-Issue. Die Sub-Issues laufen **nacheinander** mit der
+   Variante aus dem Plan; jedes setzt auf `ai/issue-<nr>` auf, pusht dorthin, wird abgehakt und
+   geschlossen und startet das nächste. An einem `ai:manual`-Sub-Issue wartet die Kette, bis ein Mensch es
+   schließt und erneut `ai:run` setzt; ebenso nach einem Fehler oder Schrittlimit.
+4. **Abschluss:** Sind alle Sub-Issues geschlossen, legt der Agent einen Pull Request
+   `ai/issue-<nr>` → Standard-Branch an („Closes #<nr>“).
+
+Ein Kommentar `@claude …` in einem Sub-Issue arbeitet ebenfalls auf dem gemeinsamen Branch (z. B. zum
+Nachbessern nach einem Halt), schließt das Sub-Issue aber nicht und schiebt die Kette nicht weiter: Passt
+das Ergebnis, das Sub-Issue selbst schließen und `ai:run` setzen. Die Aufrufdatei braucht `actions: write` (siehe Vorlage), sonst meldet die Kette,
+dass sie die nächste Teilaufgabe nicht starten kann.
+
 ## Einstellungen ändern
 
 Alles steht in diesem Repo und gilt nach dem Merge auf `main` beim nächsten Lauf in allen Repos:
@@ -34,7 +64,7 @@ Alles steht in diesem Repo und gilt nach dem Merge auf `main` beim nächsten Lau
 | Was | Wo |
 |---|---|
 | Modelle, Schrittlimits | Standardwerte der Eingaben oben in `.github/workflows/ai-agent.yml` |
-| Variante → Modelle, Denkstufe der Worker | Schritt „Modell bestimmen“ |
+| Variante → Modelle, Denkstufen je Modell | Schritt „Modell bestimmen“ |
 | Proxy-Zuordnung (LiteLLM) | Schritt „LiteLLM-Proxy starten“ |
 | Labels (Name, Farbe, Beschreibung) | `AI_LABELS` in `.github/workflows/ai-agent.yml` |
 | Auftragstext und Regeln für den Agenten, Worker | `scripts/ai_agent.py` |
@@ -69,6 +99,8 @@ läuft. Schreibrechte hier entsprechend knapp halten und `main` schützen.
 
 2. `CLAUDE.md` mit Projektbeschreibung, Build- und Testbefehlen und Regeln anlegen; der Agent liest sie bei jedem Lauf.
 3. Einmal **Actions → AI Coding Agent → Run workflow** ohne Issue-Nummer ausführen: Das legt die Labels an.
+   Bereits angebundene Repos ergänzen in ihrer Aufrufdatei `actions: write` unter `permissions:`, wenn sie
+   `ai:run` nutzen wollen.
 
 Voraussetzungen: Die Org-Secrets `CLAUDE_API_KEY` und `MISTRAL_API_KEY` müssen für das Repo gelten
 (im Free-Plan nur öffentliche Repos; private Repos brauchen die Secrets am Repo selbst), und in der
@@ -83,5 +115,6 @@ ordnet ein LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft, die Modelle zu (F
 Worker → Mistral). `ai:claude-opus` spricht direkt mit der Anthropic-API.
 
 - `.github/workflows/ai-agent.yml` – zentraler Workflow (`workflow_call`)
-- `scripts/ai_agent.py` – Agent-Skript (Claude Agent SDK)
+- `scripts/ai_agent.py` – Agent-Skript (Claude Agent SDK), auch Planen und Teilaufgaben
+- `scripts/github_plan.py` – Sub-Issues anlegen, Kette weiterschieben, Pull Request am Ende
 - `workflow-templates/ai-agent.yml` – Aufrufdatei zum Kopieren
