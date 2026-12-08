@@ -110,6 +110,8 @@ on:
         required: false
       MISTRAL_API_KEY:
         required: false
+      AI_AGENT_READ_TOKEN:
+        required: false
 
 env:
   # Labels in jedem aufrufenden Repo: Name|Farbe|Beschreibung. Sie werden bei jedem Lauf abgeglichen.
@@ -454,6 +456,9 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ env.BACKEND == 'claude' && secrets.CLAUDE_API_KEY || env.LITELLM_KEY }}
           MAX_SUB_ISSUES: ${{ inputs.max-sub-issues }}
+          # Optional: Nur-Lese-Token fuer Recherche mit gh (Upstream- und ausgewaehlte Org-Repos).
+          # Absichtlich nicht das Job-Token: das darf schreiben.
+          GH_TOKEN: ${{ secrets.AI_AGENT_READ_TOKEN }}
         run: python .ai-agent/scripts/ai_agent.py
 
       - name: Aenderungen committen und pushen
