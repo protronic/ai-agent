@@ -106,6 +106,13 @@ Voraussetzungen: Die Org-Secrets `CLAUDE_API_KEY` und `MISTRAL_API_KEY` müssen 
 (im Free-Plan nur öffentliche Repos; private Repos brauchen die Secrets am Repo selbst), und in der
 Organisation muss „Allow GitHub Actions to create and approve pull requests“ eingeschaltet sein.
 
+Optional für Recherche: Org-Secret `AI_AGENT_READ_TOKEN`, ein fine-grained PAT nur zum Lesen
+(Resource owner `protronic`, „Only select repositories“, Rechte Contents, Issues und Pull requests:
+read). Der Agent bekommt es als `GH_TOKEN` und kann damit `gh search`, `gh api` und `gh repo clone`
+für öffentliche Repos und die freigegebenen Org-Repos nutzen. Ohne das Secret recherchiert er nur
+über WebFetch, `git clone` und `curl` in öffentlichen Quellen. Das Job-Token bekommt der Agent nie,
+weil es schreiben darf. Abgelaufene Tokens rechtzeitig erneuern.
+
 ## Aufbau
 
 Der Hauptagent zerlegt größere Aufträge in unabhängige Teilaufgaben und startet dafür mehrere
