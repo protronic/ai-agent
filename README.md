@@ -40,7 +40,9 @@ GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral
 1. **Planen:** Label `ai:plan` am Issue (plant mit `ai:claude`) oder Kommentar `@<agent> /plan …`, z. B.
    `@claude-opus /plan nur Phase 1`. Der Agent ändert nichts, sondern zerlegt den Auftrag in höchstens 12
    Teilaufgaben (`max-sub-issues`). Vorhandene Arbeitspakete im Issue übernimmt er, erledigte (`[x]`)
-   lässt er weg. Daraus werden **Sub-Issues** des Haupt-Issues, dazu der Branch `ai/issue-<nr>` und eine
+   lässt er weg. Er schneidet die Teilaufgaben bewusst nicht zu fein: Jede ist ein Ergebnis, das sich
+   als Ganzes prüfen lässt, und unabhängige Teile darin stehen unter „Parallele Teile“, damit der Lauf
+   sie an mehrere Worker verteilt. Daraus werden **Sub-Issues** des Haupt-Issues, dazu der Branch `ai/issue-<nr>` und eine
    Checkliste „Umsetzungsplan“ in der Beschreibung. Teilaufgaben, die kein Agent erledigen kann (Abnahme
    auf dem Server, Kontoeinstellungen, anderes Repository), bekommen das Label `ai:manual`.
 2. **Prüfen:** Sub-Issues lesen und bei Bedarf ändern, schließen oder ergänzen (neue Teilaufgaben als
