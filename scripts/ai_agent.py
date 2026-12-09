@@ -183,6 +183,50 @@ was du geaendert hast, das Build-/Testergebnis und was ein Mensch noch pruefen m
 """
 
 
+def _amount(n: int) -> str:
+    """Tokenzahl kurz: 950, 12 Tsd., 1,4 Mio."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f} Mio.".replace(".", ",", 1)
+    if n >= 1_000:
+        return f"{round(n / 1_000)} Tsd."
+    return str(n)
+
+
+def token_usage(model_usage: dict | None) -> list[dict]:
+    """Tokens je Modell aus dem Ergebnis des SDK, mit Rolle (Hauptagent, worker, worker-fast).
+
+    Der SDK schluesselt nach dem Modellnamen, mit dem er angefragt hat; ueber den LiteLLM-Proxy sind das
+    Aliasse (worker-model, ...), deren Upstream-Modell der Workflow in *_UPSTREAM mitgibt. Eingabe zaehlt
+    alles, was das Modell lesen musste, auch aus dem Cache.
+    """
+    env = os.environ.get
+    roles = [(env("AGENT_MODEL"), "Hauptagent", env("MAIN_UPSTREAM")),
+             (env("SUBAGENT_MODEL"), "worker", env("WORKER_UPSTREAM")),
+             (env("FAST_SUBAGENT_MODEL"), "worker-fast", env("FAST_UPSTREAM"))]
+    rows = []
+    for key, u in (model_usage or {}).items():
+        role, upstream = next(((r, up) for k, r, up in roles if k and k == key), (None, None))
+        cached = int(u.get("cacheReadInputTokens") or 0)
+        rows.append({
+            "role": role or "sonstiges",
+            "model": re.sub(r"^(anthropic|mistral)/", "", upstream or key),
+            "input": int(u.get("inputTokens") or 0) + cached + int(u.get("cacheCreationInputTokens") or 0),
+            "cached": cached,
+            "output": int(u.get("outputTokens") or 0),
+        })
+    order = {"Hauptagent": 0, "worker": 1, "worker-fast": 2}
+    return sorted(rows, key=lambda r: (order.get(r["role"], 3), r["model"]))
+
+
+def usage_line(rows: list[dict]) -> str:
+    """Eine Zeile fuer die Fusszeile des Kommentars, leer ohne Angaben."""
+    parts = []
+    for r in rows:
+        cache = f", davon {r['cached'] * 100 // r['input']} % Cache" if r["input"] and r["cached"] else ""
+        parts.append(f"{r['role']} {r['model']}: {_amount(r['input'])} ein{cache}, {_amount(r['output'])} aus")
+    return "Tokens: " + "; ".join(parts) if parts else ""
+
+
 async def run() -> int:
     event_path = os.environ.get("AGENT_EVENT_PATH") or os.environ["GITHUB_EVENT_PATH"]
     with open(event_path, encoding="utf-8") as f:
@@ -292,8 +336,10 @@ async def run() -> int:
     with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_status"), "w", encoding="utf-8") as f:
         f.write(status)
 
-    if result and getattr(result, "model_usage", None):
-        models.update(result.model_usage.keys())
+    model_usage = getattr(result, "model_usage", None) if result else None
+    if model_usage:
+        models.update(model_usage.keys())
+    usage = token_usage(model_usage)
     via_proxy = bool(os.environ.get("ANTHROPIC_BASE_URL"))
 
     footer = []
@@ -310,9 +356,11 @@ async def run() -> int:
         f.write(summary.strip() + "\n")
         if footer:
             f.write("\n<sub>" + " · ".join(footer) + "</sub>\n")
+        if usage:
+            f.write("\n<sub>" + usage_line(usage) + "</sub>\n")
 
     print(json.dumps({"status": status, "turns": turns, "cost": cost, "subagents": subagents,
-                      "models": sorted(models)}), flush=True)
+                      "models": sorted(models), "tokens": usage}), flush=True)
     return 1 if is_error else 0
 
 
