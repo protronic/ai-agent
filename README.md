@@ -121,6 +121,12 @@ Subagenten gleichzeitig (Claude Agent SDK, `agents`): `worker` für die Umsetzun
 ordnet ein LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft, die Modelle zu (Fable → Anthropic,
 Worker → Mistral). `ai:claude-opus` spricht direkt mit der Anthropic-API.
 
+Unter jedem Ergebnis steht, wie viele Schritte und Subagenten der Lauf hatte, und darunter die Tokens
+je Rolle und Modell: Eingabe (mit dem Anteil aus dem Cache) und Ausgabe, wie der Agent SDK sie zählt.
+Die Zeile entsteht auch über den LiteLLM-Proxy. Unter `worker` zählen auch die kleinen Anfragen, mit
+denen WebFetch eine Seite zusammenfasst, weil die CLI dafür das Worker-Modell nimmt. Im Log steht
+dieselbe Aufstellung in der letzten JSON-Zeile des Schritts „Agent ausfuehren“ (`tokens`).
+
 - `.github/workflows/ai-agent.yml` – zentraler Workflow (`workflow_call`)
 - `scripts/ai_agent.py` – Agent-Skript (Claude Agent SDK), auch Planen und Teilaufgaben
 - `scripts/github_plan.py` – Sub-Issues anlegen, Kette weiterschieben, Pull Request am Ende
