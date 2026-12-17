@@ -40,7 +40,9 @@ Mistral 5 Flash (`mistral-5-0-flash`), GLM-5.4, DeepSeek V4.1 Flash (1017) und M
 1. **Planen:** Label `ai:plan` am Issue (plant mit `ai:claude`) oder Kommentar `@<agent> /plan …`, z. B.
    `@claude-opus /plan nur Phase 1`. Der Agent ändert nichts, sondern zerlegt den Auftrag in höchstens 12
    Teilaufgaben (`max-sub-issues`). Vorhandene Arbeitspakete im Issue übernimmt er, erledigte (`[x]`)
-   lässt er weg. Daraus werden **Sub-Issues** des Haupt-Issues, dazu der Branch `ai/issue-<nr>` und eine
+   lässt er weg. Er schneidet die Teilaufgaben bewusst nicht zu fein: Jede ist ein Ergebnis, das sich
+   als Ganzes prüfen lässt, und unabhängige Teile darin stehen unter „Parallele Teile“, damit der Lauf
+   sie an mehrere Worker verteilt. Daraus werden **Sub-Issues** des Haupt-Issues, dazu der Branch `ai/issue-<nr>` und eine
    Checkliste „Umsetzungsplan“ in der Beschreibung. Teilaufgaben, die kein Agent erledigen kann (Abnahme
    auf dem Server, Kontoeinstellungen, anderes Repository), bekommen das Label `ai:manual`.
 2. **Prüfen:** Sub-Issues lesen und bei Bedarf ändern, schließen oder ergänzen (neue Teilaufgaben als
@@ -120,6 +122,12 @@ Subagenten gleichzeitig (Claude Agent SDK, `agents`): `worker` für die Umsetzun
 (wo vorhanden) für einfache oder mechanische Teile. Der Agent SDK kennt nur eine Basis-URL; deshalb
 ordnet ein LiteLLM-Proxy, der nur im Job auf 127.0.0.1 läuft, die Modelle zu (Fable → Anthropic,
 Worker → Mistral). `ai:claude-opus` spricht direkt mit der Anthropic-API.
+
+Unter jedem Ergebnis steht, wie viele Schritte und Subagenten der Lauf hatte, und darunter die Tokens
+je Rolle und Modell: Eingabe (mit dem Anteil aus dem Cache) und Ausgabe, wie der Agent SDK sie zählt.
+Die Zeile entsteht auch über den LiteLLM-Proxy. Unter `worker` zählen auch die kleinen Anfragen, mit
+denen WebFetch eine Seite zusammenfasst, weil die CLI dafür das Worker-Modell nimmt. Im Log steht
+dieselbe Aufstellung in der letzten JSON-Zeile des Schritts „Agent ausfuehren“ (`tokens`).
 
 - `.github/workflows/ai-agent.yml` – zentraler Workflow (`workflow_call`)
 - `scripts/ai_agent.py` – Agent-Skript (Claude Agent SDK), auch Planen und Teilaufgaben

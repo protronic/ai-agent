@@ -49,15 +49,27 @@ PLAN_RULES = f"""Vorgehen (PLANEN, nicht umsetzen):
   der nur dieses Sub-Issue und das Haupt-Issue kennt. Alle Laeufe arbeiten nacheinander auf demselben
   Branch; jede Teilaufgabe baut auf dem Stand der vorherigen auf und muss danach fuer sich baubar und
   testbar sein.
+- Schneide die Teilaufgaben NICHT zu fein. Der Lauf einer Teilaufgabe hat einen Hauptagenten, der
+  unabhaengige Teile an mehrere Worker gleichzeitig verteilen kann; das lohnt sich nur, wenn die
+  Teilaufgabe mehrere solche Teile hat. Eine Teilaufgabe ist deshalb ein Ergebnis, das sich als Ganzes
+  pruefen laesst (z. B. eine Funktion mit Oberflaeche, Logik, Tests und Doku), nicht ein einzelner
+  Schritt oder eine einzelne Datei. Eine neue Teilaufgabe beginnt nur, wenn
+  - ein Mensch dazwischen etwas tun muss ("agent": false),
+  - sie auf einem vorher geprueften Ergebnis aufbaut, das sich in einem Lauf nicht mitbauen laesst, oder
+  - der Umfang fuer einen Lauf zu gross wird (der Hauptagent hat ein Schrittlimit).
+  Lieber wenige groessere Teilaufgaben als viele kleine; {MAX_SUB_ISSUES} ist eine Obergrenze, kein Ziel.
 - Enthaelt das Issue schon Arbeitspakete, uebernimm sie (Nummern und Namen behalten). Erledigte Pakete
-  ([x]) laesst du weg. Sehr kleine, eng verwandte Pakete darfst du zusammenfassen, grosse aufteilen.
+  ([x]) laesst du weg. Kleine, verwandte Pakete fasst du zu einer Teilaufgabe zusammen (die Nummern
+  stehen dann im Titel), grosse teilst du auf.
 - Schraenkt der ausloesende Kommentar den Umfang ein (z. B. "nur Phase 1"), plane nur diesen Teil.
 - Aufgaben, die ein Agent in diesem Repository nicht erledigen kann (Abnahme auf einem echten Server,
   Einstellungen in Konten oder Konsolen, Entscheidungen, Arbeit in einem anderen Repository, Hardware),
   nimmst du trotzdem auf, mit "agent": false. Die Kette wartet dort, bis ein Mensch sie erledigt hat.
 - Die Beschreibung jeder Teilaufgabe ist eigenstaendig: Ziel, betroffene Dateien oder Bereiche,
   Vorgehen in Stichpunkten, Akzeptanzkriterien (wie man prueft, dass es fertig ist), Abhaengigkeiten.
-  Markdown, auf Deutsch, keine Zugangsdaten.
+  Hat sie Teile, die unabhaengig voneinander in verschiedenen Dateien umgesetzt werden koennen, nenne
+  sie in einem Abschnitt "Parallele Teile" (je Teil: was, welche Dateien, Schnittstelle zu den anderen);
+  der Lauf gibt sie an Worker. Markdown, auf Deutsch, keine Zugangsdaten.
 
 Antworte zum Schluss mit einer kurzen Zusammenfassung des Plans auf Deutsch (Markdown, ohne die
 Beschreibungen zu wiederholen) und danach mit GENAU EINEM Codeblock ```json in diesem Format:
@@ -131,7 +143,10 @@ def build_prompt(event: dict) -> str:
         parent = event["ai_parent"]["number"]
         pr_hint = (f"- Ausgecheckt ist der gemeinsame Branch `ai/issue-{parent}` mit den Ergebnissen der bereits "
                    f"erledigten Teilaufgaben (`git log origin/{base}..HEAD`). Setze NUR diese Teilaufgabe um und "
-                   "nimm spaetere nicht vorweg; sie folgen in eigenen Laeufen.\n")
+                   "nimm spaetere nicht vorweg; sie folgen in eigenen Laeufen.\n"
+                   "- Nennt die Teilaufgabe \"Parallele Teile\" oder hat sie sonst mehrere unabhaengige Teile, "
+                   "gib diese an Worker (siehe unten) und uebernimm selbst Planung, Zusammenfuehrung und die "
+                   "Pruefung am Ende.\n")
     if comment:
         trigger = f"Kommentar von @{comment['user']['login']}, der dich aufgerufen hat:\n{comment['body']}"
     elif MODE == "sub" and event.get("manual"):
@@ -194,6 +209,50 @@ Vorgehen:
 Antworte zum Schluss mit einer kurzen Zusammenfassung auf Deutsch (Markdown):
 was du geaendert hast, das Build-/Testergebnis und was ein Mensch noch pruefen muss.
 """
+
+
+def _amount(n: int) -> str:
+    """Tokenzahl kurz: 950, 12 Tsd., 1,4 Mio."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f} Mio.".replace(".", ",", 1)
+    if n >= 1_000:
+        return f"{round(n / 1_000)} Tsd."
+    return str(n)
+
+
+def token_usage(model_usage: dict | None) -> list[dict]:
+    """Tokens je Modell aus dem Ergebnis des SDK, mit Rolle (Hauptagent, worker, worker-fast).
+
+    Der SDK schluesselt nach dem Modellnamen, mit dem er angefragt hat; ueber den LiteLLM-Proxy sind das
+    Aliasse (worker-model, ...), deren Upstream-Modell der Workflow in *_UPSTREAM mitgibt. Eingabe zaehlt
+    alles, was das Modell lesen musste, auch aus dem Cache.
+    """
+    env = os.environ.get
+    roles = [(env("AGENT_MODEL"), "Hauptagent", env("MAIN_UPSTREAM")),
+             (env("SUBAGENT_MODEL"), "worker", env("WORKER_UPSTREAM")),
+             (env("FAST_SUBAGENT_MODEL"), "worker-fast", env("FAST_UPSTREAM"))]
+    rows = []
+    for key, u in (model_usage or {}).items():
+        role, upstream = next(((r, up) for k, r, up in roles if k and k == key), (None, None))
+        cached = int(u.get("cacheReadInputTokens") or 0)
+        rows.append({
+            "role": role or "sonstiges",
+            "model": re.sub(r"^(anthropic|mistral)/", "", upstream or key),
+            "input": int(u.get("inputTokens") or 0) + cached + int(u.get("cacheCreationInputTokens") or 0),
+            "cached": cached,
+            "output": int(u.get("outputTokens") or 0),
+        })
+    order = {"Hauptagent": 0, "worker": 1, "worker-fast": 2}
+    return sorted(rows, key=lambda r: (order.get(r["role"], 3), r["model"]))
+
+
+def usage_line(rows: list[dict]) -> str:
+    """Eine Zeile fuer die Fusszeile des Kommentars, leer ohne Angaben."""
+    parts = []
+    for r in rows:
+        cache = f", davon {r['cached'] * 100 // r['input']} % Cache" if r["input"] and r["cached"] else ""
+        parts.append(f"{r['role']} {r['model']}: {_amount(r['input'])} ein{cache}, {_amount(r['output'])} aus")
+    return "Tokens: " + "; ".join(parts) if parts else ""
 
 
 async def run() -> int:
@@ -347,8 +406,10 @@ async def run() -> int:
     with open(os.path.join(os.environ.get("RUNNER_TEMP", "."), "agent_status"), "w", encoding="utf-8") as f:
         f.write(status)
 
-    if result and getattr(result, "model_usage", None):
-        models.update(result.model_usage.keys())
+    model_usage = getattr(result, "model_usage", None) if result else None
+    if model_usage:
+        models.update(model_usage.keys())
+    usage = token_usage(model_usage)
     via_proxy = bool(os.environ.get("ANTHROPIC_BASE_URL"))
 
     footer = []
@@ -367,9 +428,11 @@ async def run() -> int:
         f.write(summary.strip() + "\n")
         if footer:
             f.write("\n<sub>" + " · ".join(footer) + "</sub>\n")
+        if usage:
+            f.write("\n<sub>" + usage_line(usage) + "</sub>\n")
 
     print(json.dumps({"status": status, "turns": turns, "cost": cost, "subagents": subagents,
-                      "models": sorted(models)}), flush=True)
+                      "models": sorted(models), "tokens": usage}), flush=True)
     return 0 if status == "success" else 1
 
 
