@@ -17,7 +17,7 @@ name: AI Coding Agent (zentral)
 # der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
 # Start: Label am Issue (mind. Triage-Rechte), Kommentar (nur Org-Mitglieder/Collaborators) oder
 # "Run workflow" mit Issue-Nummer (Schreibrechte). "Run workflow" ohne Nummer gleicht nur die Labels ab.
-# Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit) oder ai:failed.
+# Status-Labels: "in progress", danach ai:done, ai:partial (Schrittlimit oder Worker ohne Ergebnis) oder ai:failed.
 # Grosse Auftraege: ai:plan (oder "@<agent> /plan ...") legt einen Plan als Sub-Issues und den Branch
 # ai/issue-<nr> an; ai:run am Haupt-Issue arbeitet die Sub-Issues nacheinander auf diesem Branch ab
 # (Job "chain", scripts/github_plan.py) und legt am Ende einen Pull Request an. Sub-Issues mit ai:manual
@@ -126,7 +126,7 @@ env:
     ai:manual|C5DEF5|Teilaufgabe fuer Menschen; der Agent wartet, bis sie geschlossen ist
     in progress|FBCA04|AI-Agent arbeitet daran
     ai:done|0E8A16|AI-Agent fertig
-    ai:partial|FBCA04|AI-Agent: Schrittlimit erreicht, Teilergebnis
+    ai:partial|FBCA04|AI-Agent: nicht fertig (Schrittlimit oder Worker ohne Ergebnis), Teilergebnis
     ai:failed|D93F0B|AI-Agent mit Fehler
 
 jobs:
@@ -454,6 +454,9 @@ jobs:
         id: agent
         continue-on-error: true
         env:
+          # Hintergrund-Worker nicht nach 10 Minuten stoppen, wenn der Hauptagent seinen Zug beendet
+          # hat und auf sie wartet (Issue #11). Grenzen bleiben max-turns-worker und die Job-Laufzeit.
+          CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0"
           ANTHROPIC_API_KEY: ${{ env.BACKEND == 'claude' && secrets.CLAUDE_API_KEY || env.LITELLM_KEY }}
           MAX_SUB_ISSUES: ${{ inputs.max-sub-issues }}
           # Optional: Nur-Lese-Token fuer Recherche mit gh (Upstream- und ausgewaehlte Org-Repos).
@@ -513,7 +516,7 @@ jobs:
           {
             case "$status" in
               success) echo "**$AGENT_NAME** ist fertig." ;;
-              partial) echo "**$AGENT_NAME** hat das Schrittlimit erreicht - Teilergebnis gesichert." ;;
+              partial) echo "**$AGENT_NAME** ist nicht fertig geworden (Schrittlimit oder Worker ohne Ergebnis) - Teilergebnis gesichert." ;;
               *) echo "**$AGENT_NAME** ist auf einen Fehler gestossen." ;;
             esac
             echo
