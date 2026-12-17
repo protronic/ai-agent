@@ -28,6 +28,8 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ResultMessage,
+    TaskNotificationMessage,
+    TaskStartedMessage,
     TextBlock,
     ToolUseBlock,
     query,
@@ -226,6 +228,16 @@ async def run() -> int:
             maxTurns=int(os.environ.get("SUBAGENT_MAX_TURNS", "200")),
             effort=os.environ.get("FAST_SUBAGENT_EFFORT") or None,
         )
+    # Claude Code stoppt Hintergrund-Worker, wenn der Hauptagent seinen Zug beendet hat und sie danach
+    # zu lange laufen (CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS; der Workflow setzt 0 = unbegrenzt warten).
+    # Die Meldung dazu kommt nur auf stderr; sie wird hier mitgelesen und weiter ausgegeben.
+    stderr_notes = []
+
+    def on_stderr(line: str) -> None:
+        if "Background tasks still running" in line:
+            stderr_notes.append(line.strip())
+        print(line.rstrip("\n"), file=sys.stderr, flush=True)
+
     options = ClaudeAgentOptions(
         # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
         allowed_tools=TOOLS + ["Agent", "Task"],
@@ -237,6 +249,7 @@ async def run() -> int:
         model=os.environ.get("AGENT_MODEL") or None,
         effort=os.environ.get("AGENT_EFFORT") or None,
         cwd=os.getcwd(),
+        stderr=on_stderr,
     )
 
     last_text = ""
@@ -244,6 +257,9 @@ async def run() -> int:
     error = None
     subagents = 0
     models = set()
+    # Worker (Subagenten) nach Task-ID: Beschreibung beim Start, Status aus der Abschlussmeldung.
+    # Ein Worker ohne Abschlussmeldung "completed" hat kein Ergebnis geliefert.
+    worker_tasks: dict[str, dict] = {}
     try:
         async for msg in query(prompt=build_prompt(event), options=options):
             if isinstance(msg, AssistantMessage):
@@ -265,6 +281,13 @@ async def run() -> int:
                         else:
                             prefix = "  [worker] " if is_sub else ""
                             print(f"{prefix}[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
+            elif isinstance(msg, TaskStartedMessage):
+                if (msg.task_type or (msg.data or {}).get("task_type")) == "local_agent":
+                    worker_tasks[msg.task_id] = {"description": msg.description or msg.task_id, "status": None}
+            elif isinstance(msg, TaskNotificationMessage):
+                if msg.task_id in worker_tasks:
+                    worker_tasks[msg.task_id]["status"] = msg.status
+                    print(f"[Worker {msg.status}] {worker_tasks[msg.task_id]['description']}", flush=True)
             elif isinstance(msg, ResultMessage):
                 result = msg
     except Exception as exc:  # z. B. Schrittlimit erreicht oder API-Fehler
@@ -284,6 +307,22 @@ async def run() -> int:
     turns = getattr(result, "num_turns", None) if result else None
 
     status = "success" if not is_error else ("partial" if error and "maximum number of turns" in error else "error")
+
+    # Worker ohne Ergebnis (gestoppt oder nie fertig gemeldet): Der Lauf ist nicht fertig, auch wenn
+    # der Hauptagent ohne Fehler endete. Sonst gaelte seine letzte Zwischenmeldung als Ergebnis, der
+    # halbfertige Stand wuerde committet und eine Kette (ai:run) liefe weiter.
+    unfinished = [t["description"] for t in worker_tasks.values() if t["status"] != "completed"]
+    if (unfinished or stderr_notes) and status == "success":
+        status = "partial"
+        names = ", ".join(f"„{d}“" for d in unfinished) or "(siehe Protokoll)"
+        summary = ("**Unvollständig:** Worker ohne Ergebnis: " + names + ". "
+                   + ("Claude Code hat sie gestoppt, weil sie nach dem letzten Zug des Hauptagenten zu lange liefen. "
+                      if stderr_notes else "")
+                   + "Bisherige Aenderungen sind als Entwurfs-PR gesichert; zum Weitermachen den Agenten per "
+                     "Kommentar erneut beauftragen.\n\nLetzte Meldung des Agenten:\n\n" + summary)
+    failed = [t["description"] for t in worker_tasks.values() if t["status"] == "failed"]
+    if failed:
+        print("[Hinweis] Worker mit Fehler: " + ", ".join(failed), flush=True)
     if planning and status == "success":
         summary, problem = save_plan(summary)
         if problem:
@@ -301,6 +340,8 @@ async def run() -> int:
         footer.append(f"{turns} Schritte")
     if subagents:
         footer.append(f"{subagents} Subagenten")
+    if unfinished:
+        footer.append(f"{len(unfinished)} ohne Ergebnis")
     if models and not via_proxy:
         footer.append("Modelle: " + ", ".join(sorted(models)))
     # Kostenangabe nur fuer Claude; bei Mistral rechnet Claude Code mit Anthropic-Preisen (falsch).
@@ -313,7 +354,7 @@ async def run() -> int:
 
     print(json.dumps({"status": status, "turns": turns, "cost": cost, "subagents": subagents,
                       "models": sorted(models)}), flush=True)
-    return 1 if is_error else 0
+    return 0 if status == "success" else 1
 
 
 def save_plan(text: str) -> tuple[str, str]:
