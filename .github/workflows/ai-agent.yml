@@ -339,10 +339,13 @@ jobs:
           echo "branch=$(git branch --show-current)" >> "$GITHUB_OUTPUT"
           echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      # Ohne automatischen Cache: setup-node v5 legt sonst bei "packageManager" in package.json einen
+      # Cache fuer pnpm/yarn an und bricht ab, weil pnpm erst im Setup des Repos installiert wird.
       - uses: actions/setup-node@v5
         if: inputs.node-version != ''
         with:
           node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
 
       - uses: actions/setup-dotnet@v6
         if: inputs.dotnet-version != ''
