@@ -10,7 +10,7 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request s
 
 | Label / Kommentar | Hauptagent | `worker` | `worker-fast` | max. Schritte Hauptagent |
 |---|---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | Mistral 5 Flash (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | Claude Haiku 5.5 | 300 |
 | `ai:mistral` / `@mistral …` | Mistral Large 4 (`high`) | Mistral Large 4 (`high`) | Mistral Large 4 (`low`) | 600 |
 | `ai:mistral-glm` / `@mistral-glm …` | GLM-5.4 (`max`) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 600 |
@@ -24,7 +24,7 @@ Das frühere `ai:mistral-large` / `@mistral-large` startet weiterhin `ai:mistral
 das Label wird aber nicht mehr angelegt.
 
 Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
-GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
+Mistral 5 Flash (`mistral-5-0-flash`), GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
 
 - Labels setzen kann, wer mindestens Triage-Rechte hat; per Kommentar starten nur Org-Mitglieder und Collaborators.
 - Ohne Label oder Kommentar: **Actions → AI Coding Agent → Run workflow** mit Issue-Nummer und Variante (braucht Schreibrechte).

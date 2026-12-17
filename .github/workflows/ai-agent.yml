@@ -3,7 +3,7 @@ name: AI Coding Agent (zentral)
 # Zentraler Workflow fuer alle protronic-Repos. Jedes Repo ruft ihn mit einer kurzen Datei auf
 # (Vorlage: workflow-templates/ai-agent.yml); dort stehen nur die Ausloeser und das Setup des Repos.
 # Modelle, Limits, Labels und der Ablauf stehen HIER und gelten beim naechsten Lauf in allen Repos.
-#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; worker = GLM-5.4 (max),
+#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; worker = Mistral 5 Flash (max),
 #                                        worker-fast = DeepSeek V4.1 Flash (1017, max), beide ueber Mistral
 #   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
 #   ai:mistral       / @mistral       -> Mistral Large 4 (high) als Hauptagent und worker; worker-fast = Mistral Large 4 (low)
@@ -72,7 +72,7 @@ on:
       claude-worker-model:
         description: "Modell der worker-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
-        default: "mistral/zai-glm-5-4"
+        default: "mistral/mistral-5-0-flash"
       claude-fast-worker-model:
         description: "Modell der worker-fast-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
@@ -116,7 +116,7 @@ on:
 env:
   # Labels in jedem aufrufenden Repo: Name|Farbe|Beschreibung. Sie werden bei jedem Lauf abgeglichen.
   AI_LABELS: |
-    ai:claude|7057FF|AI-Agent: Claude Fable 5.2 plant, GLM-5.4-Worker, DeepSeek V4.1 Flash (1017) fuer Einfaches
+    ai:claude|7057FF|AI-Agent: Claude Fable 5.2 plant, Mistral-5-Flash-Worker, DeepSeek V4.1 Flash (1017) fuer Einfaches
     ai:claude-opus|5319E7|AI-Agent: Claude Opus 5.5 mit Sonnet-5.5-Workern
     ai:mistral|FF7000|AI-Agent: Mistral Large 4 (Hauptagent und Worker, worker-fast mit weniger Denken)
     ai:mistral-glm|D4500B|AI-Agent: GLM-5.4 (Mistral), DeepSeek V4.1 Flash (1017) fuer Einfaches
@@ -213,7 +213,7 @@ jobs:
           # sm/fsm = Modellnamen, mit denen der Agent SDK die Subagenten "worker" und "worker-fast" aufruft
           # (fsm leer = es gibt keinen worker-fast)
           case "$v" in
-            claude)      b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.claude-worker-model }}"; fup="${{ inputs.claude-fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + GLM-Worker"; mail=noreply@anthropic.com ;;
+            claude)      b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.claude-worker-model }}"; fup="${{ inputs.claude-fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + Mistral-5-Flash-Worker"; mail=noreply@anthropic.com ;;
             claude-opus) b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; fup=""; sm="${{ inputs.subagent-model }}"; fsm="${{ inputs.fast-subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
             mistral)     b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="$up"; fup="$up"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
             mistral-glm) b=mistral; main="agent-model"; up="${{ inputs.glm-model }}"; wup="$up"; fup="${{ inputs.deepseek-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.4 (Mistral)"; mail=noreply@mistral.ai ;;
@@ -230,6 +230,7 @@ jobs:
             case "$1" in
               mistral/*deepseek-v4*) echo "none,low,high,xhigh,max" ;;
               mistral/*zai-glm-5*) echo "low,high,max" ;;
+              mistral/*mistral-5*) echo "low,high,max" ;;
               mistral/*mistral-large-4*) echo "low,medium,high" ;;
             esac
           }
