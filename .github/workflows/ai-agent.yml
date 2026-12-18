@@ -3,15 +3,14 @@ name: AI Coding Agent (zentral)
 # Zentraler Workflow fuer alle protronic-Repos. Jedes Repo ruft ihn mit einer kurzen Datei auf
 # (Vorlage: workflow-templates/ai-agent.yml); dort stehen nur die Ausloeser und das Setup des Repos.
 # Modelle, Limits, Labels und der Ablauf stehen HIER und gelten beim naechsten Lauf in allen Repos.
-#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft (aendert selbst nichts); worker = Mistral 5 Flash (max),
-#                                        worker-fast = Mistral 5 Flash (max), beide ueber Mistral
-#   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
-#   ai:mistral       / @mistral       -> Mistral Large 4 (high) als Hauptagent und worker; worker-fast = Mistral Large 4 (low)
-#   ai:mistral-glm   / @mistral-glm   -> GLM-5.4 (max) als Hauptagent und worker; worker-fast = DeepSeek V4.1 Flash (1017, max)
-#   ai:mistral-ds    / @mistral-ds    -> DeepSeek V4.1 Flash (1017, max) als Hauptagent und worker
-#   ai:mistral-large / @mistral-large -> wie ai:mistral (alter Name, Label wird nicht mehr angelegt)
-# Denkstufen (in Klammern): Mistral-Modelle auf ihrer hoechsten Stufe (Mistral Large 4: high), Claude-Modelle
-# auf dem Standard der CLI.
+# Drei Varianten (Hauptagent / Worker):
+#   ai:claude      / @claude      -> Claude / Mistral (Standard): Claude Fable 5.2 plant, verteilt und prueft
+#                                    (aendert selbst nichts); worker und worker-fast = Mistral 5 Flash (max)
+#   ai:claude-opus / @claude-opus -> Claude / Claude: Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
+#   ai:mistral     / @mistral     -> Mistral / Mistral: Mistral 5 Flash (max) als Hauptagent, worker und worker-fast
+# Fruehere Varianten (mistral-glm, mistral-ds, mistral-large) gibt es nicht mehr; als Name beim manuellen
+# Start oder in alten Plaenen starten sie ai:mistral, ihre Labels werden beim Abgleich geloescht.
+# Denkstufen (in Klammern): Mistral-Modelle auf ihrer hoechsten Stufe, Claude-Modelle auf dem Standard der CLI.
 # Schrittlimits (Standard): Hauptagent 300 (Claude) bzw. 600 (Mistral), jeder Worker 200. Job max. 300 min.
 # Secrets: CLAUDE_API_KEY, MISTRAL_API_KEY. Alles ausser ai:claude-opus laeuft ueber einen LiteLLM-Proxy,
 # der nur innerhalb des Jobs auf 127.0.0.1 lauscht und die Modelle zuordnet.
@@ -30,7 +29,7 @@ on:
         type: string
         default: ""
       variant:
-        description: "Manueller Start: claude, claude-opus, mistral, mistral-glm oder mistral-ds (leer = claude)"
+        description: "Manueller Start: claude (Claude/Mistral), claude-opus (Claude/Claude) oder mistral (Mistral/Mistral); leer = claude"
         type: string
         default: ""
       fetch-depth:
@@ -96,19 +95,7 @@ on:
       mistral-model:
         description: "Hauptagent, worker und worker-fast fuer ai:mistral / @mistral (LiteLLM-Name, Mistral-API)"
         type: string
-        default: "mistral/mistral-large-4"
-      mistral-fast-effort:
-        description: "Denkstufe des worker-fast bei ai:mistral (Mistral Large 4: low, medium oder high)"
-        type: string
-        default: "low"
-      glm-model:
-        description: "Hauptagent und worker fuer ai:mistral-glm / @mistral-glm (LiteLLM-Name, Mistral-API)"
-        type: string
-        default: "mistral/zai-glm-5-4"
-      deepseek-model:
-        description: "ai:mistral-ds und worker-fast bei ai:mistral-glm (LiteLLM-Name, Mistral-API)"
-        type: string
-        default: "mistral/deepseek-v4-1-flash-1017"
+        default: "mistral/mistral-5-0-flash"
     secrets:
       CLAUDE_API_KEY:
         required: false
@@ -120,11 +107,9 @@ on:
 env:
   # Labels in jedem aufrufenden Repo: Name|Farbe|Beschreibung. Sie werden bei jedem Lauf abgeglichen.
   AI_LABELS: |
-    ai:claude|7057FF|AI-Agent: Claude Fable 5.2 plant und prueft, Mistral-5-Flash-Worker (max) setzen um
-    ai:claude-opus|5319E7|AI-Agent: Claude Opus 5.5 mit Sonnet-5.5-Workern
-    ai:mistral|FF7000|AI-Agent: Mistral Large 4 (Hauptagent und Worker, worker-fast mit weniger Denken)
-    ai:mistral-glm|D4500B|AI-Agent: GLM-5.4 (Mistral), DeepSeek V4.1 Flash (1017) fuer Einfaches
-    ai:mistral-ds|B60205|AI-Agent: DeepSeek V4.1 Flash (1017, Mistral)
+    ai:claude|7057FF|AI-Agent (Standard): Claude Fable 5.2 plant und prueft, Mistral-5-Flash-Worker (max) setzen um
+    ai:claude-opus|5319E7|AI-Agent: nur Claude - Opus 5.5 mit Sonnet- und Haiku-5.5-Workern
+    ai:mistral|FF7000|AI-Agent: Mistral 5 Flash (max) als Hauptagent und Worker
     ai:plan|1D76DB|AI-Agent: plant das Issue und legt Teilaufgaben als Sub-Issues an
     ai:run|0052CC|AI-Agent: arbeitet die Sub-Issues dieses Issues nacheinander ab
     ai:manual|C5DEF5|Teilaufgabe fuer Menschen; der Agent wartet, bis sie geschlossen ist
@@ -132,6 +117,8 @@ env:
     ai:done|0E8A16|AI-Agent fertig
     ai:partial|FBCA04|AI-Agent: nicht fertig (Schrittlimit oder Worker ohne Ergebnis), Teilergebnis
     ai:failed|D93F0B|AI-Agent mit Fehler
+  # Labels frueherer Varianten: werden beim Abgleich im aufrufenden Repo geloescht.
+  AI_LABELS_OBSOLETE: "ai:mistral-glm ai:mistral-ds ai:mistral-large"
 
 jobs:
   # Aufruf ohne Auftrag (z. B. "Run workflow" ohne Issue-Nummer): nur die Labels anlegen bzw. abgleichen.
@@ -152,6 +139,9 @@ jobs:
             gh label create "$name" --color "$color" --description "$desc" --force -R "$GITHUB_REPOSITORY" >/dev/null \
               || echo "::warning::Label '$name' konnte nicht angelegt werden"
           done <<< "$AI_LABELS"
+          for name in $AI_LABELS_OBSOLETE; do
+            gh label delete "$name" --yes -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || true
+          done
           gh label list -R "$GITHUB_REPOSITORY" --limit 100 | grep -E "^(ai:|in progress)" || true
 
   run-agent:
@@ -161,7 +151,7 @@ jobs:
         (contains(github.event.comment.body, '@claude') || contains(github.event.comment.body, '@mistral')) &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'issues' &&
-        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:mistral-glm", "ai:mistral-ds", "ai:mistral-large", "ai:plan"]'), github.event.label.name))
+        contains(fromJSON('["ai:claude", "ai:claude-opus", "ai:mistral", "ai:plan"]'), github.event.label.name))
     runs-on: ubuntu-latest
     timeout-minutes: 300
     permissions:
@@ -192,23 +182,20 @@ jobs:
         run: |
           v=""
           if [ -n "$MANUAL_ISSUE" ]; then
-            # manueller Start: Variante aus der Eingabe
+            # manueller Start (auch durch die Kette, mit der Variante aus dem Plan): Variante aus der Eingabe
             case "${MANUAL_VARIANT:-claude}" in
-              claude|claude-opus|mistral|mistral-glm|mistral-ds) v="${MANUAL_VARIANT:-claude}" ;;
-              mistral-large) v=mistral ;;  # alter Name
-              *) echo "::error::Unbekannte Variante '$MANUAL_VARIANT' (claude, claude-opus, mistral, mistral-glm, mistral-ds)"; exit 1 ;;
+              claude|claude-opus|mistral) v="${MANUAL_VARIANT:-claude}" ;;
+              mistral-large|mistral-glm|mistral-ds)  # fruehere Varianten, z. B. in alten Plaenen
+                echo "::notice::Variante '$MANUAL_VARIANT' gibt es nicht mehr, es laeuft 'mistral'"; v=mistral ;;
+              *) echo "::error::Unbekannte Variante '$MANUAL_VARIANT' (claude, claude-opus, mistral)"; exit 1 ;;
             esac
           else
-            case "$LABEL" in
-              ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral-glm) v=mistral-glm;;
-              ai:mistral-ds) v=mistral-ds;; ai:mistral|ai:mistral-large) v=mistral;;
-            esac
+            case "$LABEL" in ai:claude-opus) v=claude-opus;; ai:claude) v=claude;; ai:mistral) v=mistral;; esac
           fi
           if [ -z "$v" ]; then
-            # Laengere Namen zuerst: "@mistral-glm" enthaelt auch "@mistral".
+            # Laengere Namen zuerst: "@claude-opus" enthaelt auch "@claude". Ohne Nennung (ai:plan,
+            # ai:run) gilt der Standard claude.
             if   grep -q '@claude-opus' <<<"$COMMENT"; then v=claude-opus
-            elif grep -q '@mistral-glm' <<<"$COMMENT"; then v=mistral-glm
-            elif grep -q '@mistral-ds' <<<"$COMMENT"; then v=mistral-ds
             elif grep -q '@mistral' <<<"$COMMENT"; then v=mistral
             else v=claude; fi
           fi
@@ -219,9 +206,7 @@ jobs:
           case "$v" in
             claude)      b=hybrid;  main="${{ inputs.claude-model }}"; up="anthropic/${{ inputs.claude-model }}"; wup="${{ inputs.claude-worker-model }}"; fup="${{ inputs.claude-fast-worker-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns }}"; n="Claude Fable 5.2 + Mistral-5-Flash-Worker"; mail=noreply@anthropic.com ;;
             claude-opus) b=claude;  main="${{ inputs.claude-opus-model }}"; up=""; wup=""; fup=""; sm="${{ inputs.subagent-model }}"; fsm="${{ inputs.fast-subagent-model }}"; t="${{ inputs.max-turns }}"; n="Claude Opus 5.5"; mail=noreply@anthropic.com ;;
-            mistral)     b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="$up"; fup="$up"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral Large 4"; mail=noreply@mistral.ai ;;
-            mistral-glm) b=mistral; main="agent-model"; up="${{ inputs.glm-model }}"; wup="$up"; fup="${{ inputs.deepseek-model }}"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="GLM-5.4 (Mistral)"; mail=noreply@mistral.ai ;;
-            mistral-ds)  b=mistral; main="agent-model"; up="${{ inputs.deepseek-model }}"; wup="$up"; fup=""; sm="worker-model"; fsm=""; t="${{ inputs.max-turns-mistral }}"; n="DeepSeek V4.1 Flash (1017, Mistral)"; mail=noreply@mistral.ai ;;
+            mistral)     b=mistral; main="agent-model"; up="${{ inputs.mistral-model }}"; wup="$up"; fup="$up"; sm="worker-model"; fsm="worker-fast-model"; t="${{ inputs.max-turns-mistral }}"; n="Mistral 5 Flash"; mail=noreply@mistral.ai ;;
           esac
           { echo "VARIANT=$v"; echo "BACKEND=$b"; echo "AGENT_MODEL=$main"; echo "MAIN_UPSTREAM=$up"
             echo "WORKER_UPSTREAM=$wup"; echo "FAST_UPSTREAM=$fup"; echo "SUBAGENT_MODEL=$sm"; echo "FAST_SUBAGENT_MODEL=$fsm"
@@ -229,7 +214,7 @@ jobs:
           # Denkstufen, die die Mistral-API je Modell annimmt (docs.mistral.ai/capabilities/reasoning), die
           # letzte ist die hoechste. Der Proxy bekommt sie als reasoning_effort_levels; LiteLLM rundet andere
           # Stufen auf eine erlaubte. Mistral-Modelle denken auf ihrer hoechsten Stufe, Claude-Modelle
-          # behalten den Standard der CLI. Ausnahme: worker-fast von ai:mistral (mistral-fast-effort).
+          # behalten den Standard der CLI.
           levels() {
             case "$1" in
               mistral/*deepseek-v4*) echo "none,low,high,xhigh,max" ;;
@@ -240,7 +225,6 @@ jobs:
           }
           highest() { local l; l="$(levels "$1")"; echo "${l##*,}"; }
           ae="$(highest "$up")"; we="$(highest "$wup")"; fe="$(highest "$fup")"
-          if [ "$v" = mistral ] && [ -n "$fe" ]; then fe="${{ inputs.mistral-fast-effort }}"; fi
           { echo "MAIN_LEVELS=$(levels "$up")"; echo "WORKER_LEVELS=$(levels "$wup")"; echo "FAST_LEVELS=$(levels "$fup")"
             echo "AGENT_EFFORT=$ae"; echo "SUBAGENT_EFFORT=$we"; echo "FAST_SUBAGENT_EFFORT=$fe"; } >> "$GITHUB_ENV"
           # ai:claude: Fable leitet und prueft, die Worker setzen um (Edit/Write fuer den Hauptagenten gesperrt).
@@ -305,6 +289,9 @@ jobs:
             gh label create "$name" --color "$color" --description "$desc" --force -R "$GITHUB_REPOSITORY" >/dev/null \
               || echo "::warning::Label '$name' konnte nicht angelegt werden"
           done <<< "$AI_LABELS"
+          for name in $AI_LABELS_OBSOLETE; do
+            gh label delete "$name" --yes -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || true
+          done
           gh issue edit "$ISSUE_NR" -R "$GITHUB_REPOSITORY" --add-label "in progress" >/dev/null
 
       - uses: actions/checkout@v6

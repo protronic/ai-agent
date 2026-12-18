@@ -7,7 +7,7 @@ Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung
   - FAST_SUBAGENT_MODEL  optional: Modell der "worker-fast"-Subagenten (einfache Teilaufgaben)
   - AGENT_IMAGE_DIR      optional: Ordner mit Bildern aus Beschreibung/Kommentar (setzt der Workflow)
   - AGENT_EFFORT, SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe von Hauptagent und
-                         Workern (z. B. max fuer DeepSeek und GLM); leer = Standard der CLI
+                         Workern (z. B. max fuer Mistral 5 Flash); leer = Standard der CLI
   - DELEGATE=1           Hauptagent aendert selbst keine Dateien (Edit/Write gesperrt), jede Aenderung
                          macht ein Worker; setzt der Workflow bei ai:claude (Eingabe claude-delegate)
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
