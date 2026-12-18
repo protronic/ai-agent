@@ -10,7 +10,7 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request s
 
 | Label / Kommentar | Hauptagent | `worker` | `worker-fast` | max. Schritte Hauptagent |
 |---|---|---|---|---|
-| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | Mistral 5 Flash (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 300 |
+| `ai:claude` / `@claude …` | Claude Fable 5.2 (plant, verteilt, prüft) | Mistral 5 Flash (`max`) | Mistral 5 Flash (`max`) | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude Opus 5.5 | Claude Sonnet 5.5 | Claude Haiku 5.5 | 300 |
 | `ai:mistral` / `@mistral …` | Mistral Large 4 (`high`) | Mistral Large 4 (`high`) | Mistral Large 4 (`low`) | 600 |
 | `ai:mistral-glm` / `@mistral-glm …` | GLM-5.4 (`max`) | GLM-5.4 (`max`) | DeepSeek V4.1 Flash (1017, `max`) | 600 |
@@ -22,6 +22,8 @@ ist das `high`, `xhigh` und `max` lehnt die Mistral-API dort ab. Die Claude-Mode
 Standardstufe von Claude Code. `ai:mistral-ds` hat keinen `worker-fast`, er wäre gleich dem `worker`.
 Das frühere `ai:mistral-large` / `@mistral-large` startet weiterhin `ai:mistral` (Mistral Large 4),
 das Label wird aber nicht mehr angelegt.
+
+Bei `ai:claude` ändert Fable selbst keine Dateien (Edit und Write sind für den Hauptagenten gesperrt): Es schneidet den Auftrag, beauftragt Worker, prüft ihre Ergebnisse mit Build und Tests und lässt nachbessern. Abschalten pro Repo mit `claude-delegate: false` in der Aufrufdatei.
 
 Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
 Mistral 5 Flash (`mistral-5-0-flash`), GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
