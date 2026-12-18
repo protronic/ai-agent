@@ -2,8 +2,8 @@ name: AI Coding Agent
 
 # Ruft den zentralen Agenten aus protronic/ai-agent auf. Modelle, Limits, Labels und der Ablauf
 # stehen dort und gelten ohne Aenderung an dieser Datei; hier steht nur das Setup dieses Repos.
-# Start: Label ai:claude, ai:claude-opus, ai:mistral, ai:mistral-glm oder ai:mistral-ds am Issue,
-#        Kommentar mit @claude, @claude-opus, @mistral, @mistral-glm oder @mistral-ds im Issue oder Pull Request,
+# Start: Label ai:claude (Standard: Claude plant, Mistral-Worker), ai:claude-opus (nur Claude) oder
+#        ai:mistral (nur Mistral) am Issue, Kommentar mit @claude, @claude-opus oder @mistral im Issue oder Pull Request,
 #        oder "Run workflow" mit Issue-Nummer (ohne Nummer: nur die Labels anlegen bzw. abgleichen).
 # Grosse Auftraege: ai:plan (oder "@claude /plan") legt Sub-Issues an, ai:run arbeitet sie nacheinander ab.
 on:
@@ -18,7 +18,7 @@ on:
         type: string
         default: ""
       variant:
-        description: "Variante: claude, claude-opus, mistral, mistral-glm oder mistral-ds"
+        description: "Variante: claude (Standard), claude-opus oder mistral"
         type: string
         default: "claude"
 
