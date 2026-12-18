@@ -3,7 +3,7 @@ name: AI Coding Agent (zentral)
 # Zentraler Workflow fuer alle protronic-Repos. Jedes Repo ruft ihn mit einer kurzen Datei auf
 # (Vorlage: workflow-templates/ai-agent.yml); dort stehen nur die Ausloeser und das Setup des Repos.
 # Modelle, Limits, Labels und der Ablauf stehen HIER und gelten beim naechsten Lauf in allen Repos.
-#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft; worker = Mistral 5 Flash (max),
+#   ai:claude        / @claude        -> Claude Fable 5.2 plant, verteilt und prueft (aendert selbst nichts); worker = Mistral 5 Flash (max),
 #                                        worker-fast = DeepSeek V4.1 Flash (1017, max), beide ueber Mistral
 #   ai:claude-opus   / @claude-opus   -> Claude Opus 5.5; worker = Sonnet 5.5, worker-fast = Haiku 5.5
 #   ai:mistral       / @mistral       -> Mistral Large 4 (high) als Hauptagent und worker; worker-fast = Mistral Large 4 (low)
@@ -73,6 +73,10 @@ on:
         description: "Modell der worker-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
         default: "mistral/mistral-5-0-flash"
+      claude-delegate:
+        description: "ai:claude: Hauptagent aendert selbst keine Dateien, jede Aenderung macht ein Worker"
+        type: boolean
+        default: true
       claude-fast-worker-model:
         description: "Modell der worker-fast-Subagenten bei ai:claude (LiteLLM-Name, Mistral-API)"
         type: string
@@ -239,7 +243,10 @@ jobs:
           if [ "$v" = mistral ] && [ -n "$fe" ]; then fe="${{ inputs.mistral-fast-effort }}"; fi
           { echo "MAIN_LEVELS=$(levels "$up")"; echo "WORKER_LEVELS=$(levels "$wup")"; echo "FAST_LEVELS=$(levels "$fup")"
             echo "AGENT_EFFORT=$ae"; echo "SUBAGENT_EFFORT=$we"; echo "FAST_SUBAGENT_EFFORT=$fe"; } >> "$GITHUB_ENV"
-          echo "Variante: $v -> $n (max. $t Schritte, Worker je max. ${{ inputs.max-turns-worker }})"
+          # ai:claude: Fable leitet und prueft, die Worker setzen um (Edit/Write fuer den Hauptagenten gesperrt).
+          d=0; if [ "$v" = claude ] && [ "${{ inputs.claude-delegate }}" = true ]; then d=1; fi
+          echo "DELEGATE=$d" >> "$GITHUB_ENV"
+          echo "Variante: $v -> $n (max. $t Schritte, Worker je max. ${{ inputs.max-turns-worker }}, Delegation: $d)"
 
       # Titel und Art (Issue oder Pull Request) des Auftrags. Beim manuellen Start gibt es kein
       # Issue-Ereignis; das Issue wird dann per API geladen und dem Agent-Skript als Ereignis uebergeben.

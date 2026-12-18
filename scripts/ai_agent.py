@@ -8,6 +8,8 @@ Claude Agent SDK im ausgecheckten Repo arbeiten. Modelle kommen aus der Umgebung
   - AGENT_IMAGE_DIR      optional: Ordner mit Bildern aus Beschreibung/Kommentar (setzt der Workflow)
   - AGENT_EFFORT, SUBAGENT_EFFORT, FAST_SUBAGENT_EFFORT  optional: Denkstufe von Hauptagent und
                          Workern (z. B. max fuer DeepSeek und GLM); leer = Standard der CLI
+  - DELEGATE=1           Hauptagent aendert selbst keine Dateien (Edit/Write gesperrt), jede Aenderung
+                         macht ein Worker; setzt der Workflow bei ai:claude (Eingabe claude-delegate)
   - Mistral-Varianten laufen ueber ANTHROPIC_BASE_URL (lokaler LiteLLM-Proxy)
   - AGENT_MODE           leer = Auftrag umsetzen; plan = nur planen (keine Dateien aendern, Plan als JSON
                          nach $RUNNER_TEMP/ai_plan.json); sub = Teilaufgabe eines geplanten Issues
@@ -24,6 +26,7 @@ import re
 import sys
 
 from claude_agent_sdk import (
+    HookMatcher,
     AgentDefinition,
     AssistantMessage,
     ClaudeAgentOptions,
@@ -75,6 +78,33 @@ Antworte zum Schluss mit einer kurzen Zusammenfassung des Plans auf Deutsch (Mar
 Beschreibungen zu wiederholen) und danach mit GENAU EINEM Codeblock ```json in diesem Format:
 {{"tasks": [{{"title": "1.1 Kurzer Titel", "body": "Beschreibung in Markdown", "agent": true}}]}}
 """
+
+
+DELEGATE = os.environ.get("DELEGATE") == "1"
+
+
+def worker_rules() -> str:
+    """Abschnitt ueber Worker im Auftrag: verteilen, wo es lohnt, oder (DELEGATE) alles verteilen."""
+    common = ("  Gib jedem Worker einen vollstaendigen, eigenstaendigen Auftrag: Ziel, betroffene Dateien,\n"
+              "  Schnittstellen zu den anderen Teilen, Build-/Testbefehl und was er zurueckmelden soll.\n"
+              "  Unabhaengige Teile startest du GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort:\n"
+              "  `worker` fuer anspruchsvolle Umsetzung, `worker-fast` (falls vorhanden) fuer einfache oder\n"
+              "  mechanische Teile. Zwei Worker duerfen nie dieselbe Datei aendern.\n")
+    if DELEGATE:
+        return ("- Arbeitsteilung: Du bist der leitende Entwickler. Du aenderst SELBST KEINE Dateien, weder mit\n"
+                "  Edit/Write noch per Bash (keine Umleitungen, kein sed -i, keine Skripte, die Dateien schreiben);\n"
+                "  Edit und Write sind fuer dich gesperrt. Jede Aenderung, auch eine kleine, macht ein Worker.\n"
+                "  Deine Aufgabe: Code lesen, den Auftrag in Teile schneiden, Worker beauftragen, ihre Ergebnisse\n"
+                "  pruefen (git diff, Build und Tests mit Bash ausfuehren) und Nachbesserungen wieder an Worker\n"
+                "  geben, bis alles gruen ist.\n"
+                + common +
+                "  Eng verzahnte Aenderungen gibst du einem einzigen Worker; auch dann arbeitest du nicht selbst.\n"
+                "  Lies nur, was du zum Schneiden und Pruefen brauchst; Details erarbeiten die Worker.\n")
+    return ("- Teilaufgaben parallel: Besteht der Auftrag aus mehreren voneinander unabhaengigen Teilaufgaben\n"
+            "  (verschiedene Dateien/Module, Recherche neben Umsetzung), dann plane zuerst und gib sie an Worker.\n"
+            + common +
+            "  Du fuehrst die Ergebnisse zusammen und baust und testest am Ende selbst das Ganze.\n"
+            "  Kleine oder eng verzahnte Auftraege erledigst du direkt, ohne Subagenten.\n")
 
 
 def research_rules() -> str:
@@ -194,15 +224,7 @@ Vorgehen:
 - Ist der Auftrag unklar, aendere nichts und formuliere stattdessen deine Rueckfragen.
 - Fuehre KEINE git-Befehle aus, die committen, pushen, Branches wechseln oder die Historie aendern
   (kein git commit/push/checkout/reset/rebase). Das macht der Workflow. Aendere nichts unter .github/.
-- Teilaufgaben parallel: Besteht der Auftrag aus mehreren voneinander unabhaengigen Teilaufgaben
-  (verschiedene Dateien/Module, Recherche neben Umsetzung), dann plane zuerst und starte dafuer mehrere
-  Subagenten GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort: `worker` fuer anspruchsvolle
-  Umsetzung, `worker-fast` (falls vorhanden) fuer einfache oder mechanische Teile. Gib jedem Worker einen
-  vollstaendigen, eigenstaendigen Auftrag: Ziel, betroffene Dateien, Schnittstellen zu den anderen Teilen,
-  Build-/Testbefehl und was er zurueckmelden soll. Zwei Worker duerfen nie dieselbe Datei aendern.
-  Du fuehrst die Ergebnisse zusammen und baust und testest am Ende selbst das Ganze.
-  Kleine oder eng verzahnte Auftraege erledigst du direkt, ohne Subagenten.
-- Arbeite zielgerichtet: Du hast nur eine begrenzte Zahl an Schritten. Ist der Auftrag zu gross,
+{worker_rules()}- Arbeite zielgerichtet: Du hast nur eine begrenzte Zahl an Schritten. Ist der Auftrag zu gross,
   setze einen sinnvollen, lauffaehigen Teil um und beschreibe den Rest als naechste Schritte.
 - Gib keine Zugangsdaten oder Umgebungsvariablen aus.
 {research_rules()}
@@ -313,6 +335,24 @@ async def run() -> int:
             stderr_notes.append(line.strip())
         print(line.rstrip("\n"), file=sys.stderr, flush=True)
 
+    # DELEGATE: Edit/Write nur fuer Worker. Der Hook sieht bei Aufrufen von Subagenten eine agent_id,
+    # beim Hauptagenten nicht; dessen Aufrufe werden abgelehnt, mit Hinweis, an wen er sich wendet.
+    async def main_agent_no_edits(hook_input, tool_use_id, context):
+        if hook_input.get("agent_id"):
+            return {}
+        blocked_edits.append(hook_input.get("tool_name", "?"))
+        return {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": ("Du aenderst in diesem Lauf selbst keine Dateien. Gib die Aenderung mit "
+                                         "einem vollstaendigen Auftrag an einen worker (Agent-Aufruf)."),
+        }}
+
+    blocked_edits: list[str] = []
+    hooks = None
+    if DELEGATE and not planning:
+        hooks = {"PreToolUse": [HookMatcher(matcher="Edit|Write|MultiEdit|NotebookEdit", hooks=[main_agent_no_edits])]}
+
     options = ClaudeAgentOptions(
         # "Agent" (frueher "Task") erlaubt dem Hauptagenten, Subagenten zu starten.
         allowed_tools=TOOLS + ["Agent", "Task"],
@@ -325,6 +365,7 @@ async def run() -> int:
         effort=os.environ.get("AGENT_EFFORT") or None,
         cwd=os.getcwd(),
         stderr=on_stderr,
+        hooks=hooks,
     )
 
     last_text = ""
@@ -419,6 +460,8 @@ async def run() -> int:
         footer.append(f"{subagents} Subagenten")
     if unfinished:
         footer.append(f"{len(unfinished)} ohne Ergebnis")
+    if DELEGATE and not planning and subagents == 0:
+        footer.append("kein Worker eingesetzt")
     if models and not via_proxy:
         footer.append("Modelle: " + ", ".join(sorted(models)))
     # Kostenangabe nur fuer Claude; bei Mistral rechnet Claude Code mit Anthropic-Preisen (falsch).

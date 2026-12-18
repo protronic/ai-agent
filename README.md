@@ -23,6 +23,8 @@ Standardstufe von Claude Code. `ai:mistral-ds` hat keinen `worker-fast`, er wär
 Das frühere `ai:mistral-large` / `@mistral-large` startet weiterhin `ai:mistral` (Mistral Large 4),
 das Label wird aber nicht mehr angelegt.
 
+Bei `ai:claude` ändert Fable selbst keine Dateien (Edit und Write sind für den Hauptagenten gesperrt): Es schneidet den Auftrag, beauftragt Worker, prüft ihre Ergebnisse mit Build und Tests und lässt nachbessern. Abschalten pro Repo mit `claude-delegate: false` in der Aufrufdatei.
+
 Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
 Mistral 5 Flash (`mistral-5-0-flash`), GLM-5.4, DeepSeek V4.1 Flash (1017) und Mistral Large 4 laufen über die Mistral-API.
 
