@@ -12,7 +12,7 @@ Ein **Label** am Issue oder ein **Kommentar** in einem Issue oder Pull Request s
 |---|---|---|---|---|
 | `ai:claude` / `@claude …` | Claude / Mistral (**Standard**) | Claude Fable 5.2 (plant, verteilt, prüft) | Mistral 5 Flash (`max`) | 300 |
 | `ai:claude-opus` / `@claude-opus …` | Claude / Claude | Claude Opus 5.5 | Claude Sonnet 5.5 und Claude Haiku 5.5 | 300 |
-| `ai:mistral` / `@mistral …` | Mistral / Mistral | Mistral 5 Flash (`max`) | Mistral 5 Flash (`max`) | 600 |
+| `ai:mistral` / `@mistral …` | Mistral / Mistral | Mistral 5 Flash (`max`) | Mistral 5 Flash (`max`) | 1000 |
 
 In Klammern steht die Denkstufe (`reasoning_effort`): Mistral 5 Flash denkt auf seiner höchsten Stufe
 `max`, die Claude-Modelle nutzen die Standardstufe von Claude Code. `ai:plan` und `ai:run` laufen ohne
@@ -24,12 +24,12 @@ starten sie `ai:mistral`.
 
 Bei `ai:claude` ändert Fable selbst keine Dateien (Edit und Write sind für den Hauptagenten gesperrt): Es schneidet den Auftrag, beauftragt Worker, prüft ihre Ergebnisse mit Build und Tests und lässt nachbessern. Abschalten pro Repo mit `claude-delegate: false` in der Aufrufdatei.
 
-Jeder Worker hat bis zu 200 eigene Schritte; der Job läuft höchstens 300 Minuten.
+Jeder Worker hat bis zu 400 eigene Schritte; der Job läuft höchstens 300 Minuten.
 Mistral 5 Flash (`mistral-5-0-flash`) läuft über die Mistral-API.
 
 - Labels setzen kann, wer mindestens Triage-Rechte hat; per Kommentar starten nur Org-Mitglieder und Collaborators.
 - Ohne Label oder Kommentar: **Actions → AI Coding Agent → Run workflow** mit Issue-Nummer und Variante (braucht Schreibrechte).
-- Status am Issue: `in progress` während des Laufs, danach `ai:done`, `ai:partial` (Schrittlimit erreicht oder ein Worker ohne Ergebnis, Teilergebnis als Entwurfs-PR) oder `ai:failed`. Zum erneuten Starten das Label wieder setzen.
+- Status am Issue: `in progress` während des Laufs, danach `ai:done`, `ai:partial` (Schrittlimit erreicht oder ein Worker ohne Ergebnis, Teilergebnis als Entwurfs-PR) oder `ai:failed`. Zum erneuten Starten das Label wieder setzen. Ein Worker, den der Hauptagent selbst beendet, weil er ihn nicht mehr braucht, zählt nicht als „ohne Ergebnis“.
 - **Issue:** Branch `ai/issue-<nr>-<run>`, Pull Request, Zusammenfassung als Kommentar.
 - **Pull Request:** Commit auf den PR-Branch, Zusammenfassung als Kommentar.
 - Änderungen unter `.github/` werden nie mitcommittet.

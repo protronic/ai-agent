@@ -55,7 +55,7 @@ on:
       max-turns-mistral:
         description: "Maximale Schritte des Hauptagenten (Mistral-Varianten)"
         type: number
-        default: 600
+        default: 1000
       max-sub-issues:
         description: "Hoechstens so viele Teilaufgaben legt ein Plan an (ai:plan)"
         type: number
@@ -63,7 +63,7 @@ on:
       max-turns-worker:
         description: "Maximale Schritte je Worker-Subagent"
         type: number
-        default: 200
+        default: 400
       claude-model:
         description: "Hauptagent fuer ai:claude / @claude (plant, verteilt, prueft)"
         type: string

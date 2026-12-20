@@ -89,7 +89,9 @@ def worker_rules() -> str:
               "  Schnittstellen zu den anderen Teilen, Build-/Testbefehl und was er zurueckmelden soll.\n"
               "  Unabhaengige Teile startest du GLEICHZEITIG, also mehrere Agent-Aufrufe in EINER Antwort:\n"
               "  `worker` fuer anspruchsvolle Umsetzung, `worker-fast` (falls vorhanden) fuer einfache oder\n"
-              "  mechanische Teile. Zwei Worker duerfen nie dieselbe Datei aendern.\n")
+              "  mechanische Teile. Zwei Worker duerfen nie dieselbe Datei aendern.\n"
+              "  Was ein Worker bearbeitet, erledigst du nicht nebenher selbst: Warte auf sein Ergebnis und\n"
+              "  verwende es. Brauchst du einen laufenden Worker nicht mehr, beende ihn mit TaskStop.\n")
     if DELEGATE:
         return ("- Arbeitsteilung: Du bist der leitende Entwickler. Du aenderst SELBST KEINE Dateien, weder mit\n"
                 "  Edit/Write noch per Bash (keine Umleitungen, kein sed -i, keine Skripte, die Dateien schreiben);\n"
@@ -376,6 +378,7 @@ async def run() -> int:
     # Worker (Subagenten) nach Task-ID: Beschreibung beim Start, Status aus der Abschlussmeldung.
     # Ein Worker ohne Abschlussmeldung "completed" hat kein Ergebnis geliefert.
     worker_tasks: dict[str, dict] = {}
+    stopped_by_agent: set[str] = set()  # Task-IDs, die der Hauptagent selbst mit TaskStop beendet hat
     try:
         async for msg in query(prompt=build_prompt(event), options=options):
             if isinstance(msg, AssistantMessage):
@@ -395,6 +398,8 @@ async def run() -> int:
                             desc = block.input.get("description") or str(block.input.get("prompt", ""))[:120]
                             print(f"[Subagent {subagents}] {block.input.get('subagent_type', '?')}: {desc}", flush=True)
                         else:
+                            if block.name == "TaskStop" and not is_sub:
+                                stopped_by_agent.add(str(block.input.get("task_id") or ""))
                             prefix = "  [worker] " if is_sub else ""
                             print(f"{prefix}[Tool] {block.name}: {json.dumps(block.input, ensure_ascii=False)[:300]}", flush=True)
             elif isinstance(msg, TaskStartedMessage):
@@ -427,7 +432,13 @@ async def run() -> int:
     # Worker ohne Ergebnis (gestoppt oder nie fertig gemeldet): Der Lauf ist nicht fertig, auch wenn
     # der Hauptagent ohne Fehler endete. Sonst gaelte seine letzte Zwischenmeldung als Ergebnis, der
     # halbfertige Stand wuerde committet und eine Kette (ai:run) liefe weiter.
-    unfinished = [t["description"] for t in worker_tasks.values() if t["status"] != "completed"]
+    # Kein Abbruch ist ein Worker, den der Hauptagent selbst mit TaskStop beendet hat, weil er ihn nicht
+    # mehr braucht: Das ist seine Entscheidung, sein Ergebnis gilt.
+    open_tasks = {i: t["description"] for i, t in worker_tasks.items() if t["status"] != "completed"}
+    dismissed = [d for i, d in open_tasks.items() if i in stopped_by_agent]
+    unfinished = [d for i, d in open_tasks.items() if i not in stopped_by_agent]
+    if dismissed:
+        print("[Hinweis] Vom Hauptagenten gestoppte Worker: " + ", ".join(dismissed), flush=True)
     if (unfinished or stderr_notes) and status == "success":
         status = "partial"
         names = ", ".join(f"„{d}“" for d in unfinished) or "(siehe Protokoll)"
@@ -460,6 +471,8 @@ async def run() -> int:
         footer.append(f"{subagents} Subagenten")
     if unfinished:
         footer.append(f"{len(unfinished)} ohne Ergebnis")
+    if dismissed:
+        footer.append(f"{len(dismissed)} vom Hauptagenten gestoppt")
     if DELEGATE and not planning and subagents == 0:
         footer.append("kein Worker eingesetzt")
     if models and not via_proxy:
